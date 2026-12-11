@@ -35,7 +35,6 @@ const fmtTiempo = s => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
 };
-const slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
 /* ---------- Bancos ---------- */
 
@@ -120,6 +119,8 @@ function rutaId() { return decodeURIComponent(location.hash.slice(1).split('/')[
 
 function router() {
   clearInterval(timer); timer = null;
+  document.body.classList.remove('en-examen');
+  if ($('#dialogo').open) $('#dialogo').close('');
   const [, vista = '', id, extra] = location.hash.slice(1).split('/');
   const vistas = { '': renderInicio, banco: renderBanco, examen: renderExamen, resultado: renderResultado, stats: renderStats, importar: renderImportar };
   (vistas[vista] || renderInicio)(id ? decodeURIComponent(id) : undefined, extra);
@@ -133,6 +134,53 @@ function noEncontrado() {
   $app.innerHTML = `<section class="panel vacio"><h2>No encontré esa página</h2><p><a href="#/">Volver a mis certificaciones</a></p></section>`;
 }
 
+/* ---------- Piezas comunes ---------- */
+
+const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+
+// Vuelve a dibujar sin perder el foco del teclado: busca despues el mismo control por sus data-*.
+function conFoco(raiz, dibujar) {
+  const a = document.activeElement;
+  const r = raiz();
+  const firma = r && r.contains(a) && (a.dataset.action || a.dataset.f) ? JSON.stringify({ ...a.dataset }) : null;
+  const cursor = firma && a.type === 'search' ? a.selectionStart : null;
+  dibujar();
+  if (!firma) return;
+  const nuevo = [...raiz().querySelectorAll('[data-action], [data-f]')].find(x => JSON.stringify({ ...x.dataset }) === firma);
+  nuevo?.focus({ preventScroll: true });
+  if (nuevo && cursor !== null) nuevo.setSelectionRange(cursor, cursor);
+}
+
+// Pregunta con el dialogo de la pagina. Sin `no`, es solo un aviso.
+function preguntar(texto, { si = 'Aceptar', no = 'Cancelar', peligro = false } = {}) {
+  const d = $('#dialogo'), bSi = $('#dialogo-si'), bNo = $('#dialogo-no');
+  $('#dialogo-txt').textContent = texto;
+  bSi.textContent = si; bNo.textContent = no || ''; bNo.hidden = !no;
+  bSi.classList.toggle('peligro', peligro);
+  d.returnValue = '';
+  return new Promise(res => {
+    bSi.onclick = () => d.close('si');
+    bNo.onclick = () => d.close('');
+    d.onclose = () => res(d.returnValue === 'si');
+    d.showModal();
+  });
+}
+const avisar = texto => preguntar(texto, { si: 'Entendido', no: '' });
+
+// Hoja de respuestas: una casilla por pregunta. Con bancos muy grandes, una barra proporcional.
+function hoja(estados) {
+  const n = { correcta: 0, incorrecta: 0 };
+  estados.forEach(e => { if (e) n[e]++; });
+  const resto = estados.length - n.correcta - n.incorrecta;
+  const texto = `${n.correcta} correctas, ${n.incorrecta} incorrectas y ${resto} sin responder`;
+  if (estados.length > 150) {
+    return `<div class="hoja-barra" role="img" aria-label="${texto}">
+      <i class="correcta" style="flex-grow:${n.correcta}"></i><i class="incorrecta" style="flex-grow:${n.incorrecta}"></i><i style="flex-grow:${resto}"></i></div>`;
+  }
+  return `<div class="hoja" role="img" aria-label="${texto}">${estados.map(e => `<i class="${e || ''}"></i>`).join('')}</div>`;
+}
+const estadosDe = b => { const p = progreso(b.id); return b.preguntas.map(q => p[q.id]?.estado); };
+
 /* ---------- Inicio ---------- */
 
 function renderInicio() {
@@ -140,24 +188,26 @@ function renderInicio() {
   const ex = LS.get(K.exam, null);
   const exB = ex && getBanco(ex.bancoId);
   $app.innerHTML = `
-    <section class="hero">
-      <h1>Mis certificaciones</h1>
-      <p>Practica pregunta por pregunta o simula el examen real. Tu progreso se guarda en este navegador.</p>
-    </section>
-    ${exB ? `<div class="aviso">Tienes un simulacro sin terminar de <strong>${esc(exB.nombre)}</strong>. <a href="#/examen/${enc(exB.id)}">Continuar →</a></div>` : ''}
-    <div class="grid">
+    <div class="cab"><h1>Mis certificaciones</h1>
+      <p class="sub">Cada casilla es una pregunta: verde si la acertaste, roja si la fallaste.</p></div>
+    ${exB ? `<div class="aviso"><span>Tienes un simulacro de <strong>${esc(exB.codigo || exB.nombre)}</strong> sin terminar.</span><a class="btn chico" href="#/examen/${enc(exB.id)}">Continuar</a></div>` : ''}
+    <div class="certs">
       ${bancos().map(b => {
         const s = stats(b);
         const ult = hist.filter(h => h.bancoId === b.id).pop();
-        return `<a class="cert-card" href="#/banco/${enc(b.id)}">
-          <div class="cert-top"><span class="prov prov-${slug(b.proveedor)}">${esc(b.proveedor || '—')}</span><span class="codigo">${esc(b.codigo)}</span></div>
-          <h3>${esc(b.nombre)}</h3>
-          <div class="barra"><span style="width:${s.total ? (s.rev / s.total) * 100 : 0}%"></span></div>
-          <div class="cert-meta"><span>${s.rev}/${s.total} revisadas</span><span>${s.rev ? s.pct + '% acierto' : ''}</span></div>
-          ${ult ? `<div class="cert-meta"><span>Último simulacro</span><span class="${ult.aprobado ? 'c-ok' : 'c-bad'}">${ult.pct}%</span></div>` : ''}
-        </a>`;
+        return `<article class="cert">
+          <header><h2><a href="#/banco/${enc(b.id)}">${esc(b.codigo || b.nombre)}</a></h2><span class="sub">${esc(b.proveedor)}</span></header>
+          <p class="cert-nombre">${esc(b.nombre)}</p>
+          ${hoja(estadosDe(b))}
+          <dl class="datos">
+            <div><dt>Respondidas</dt><dd>${s.rev}<small> de ${s.total}</small></dd></div>
+            <div><dt>Acierto</dt><dd>${s.rev ? s.pct + '%' : '–'}</dd></div>
+            <div><dt>Último simulacro</dt><dd class="${ult ? (ult.aprobado ? 'c-ok' : 'c-bad') : ''}">${ult ? ult.pct + '%' : '–'}</dd></div>
+          </dl>
+          <div class="acciones"><a class="btn" href="#/banco/${enc(b.id)}">${s.rev ? 'Continuar' : 'Practicar'}</a><a class="btn sec" href="#/examen/${enc(b.id)}">Simulacro</a></div>
+        </article>`;
       }).join('')}
-      <a class="cert-card nuevo" href="#/importar"><span class="plus">+</span><h3>Agregar certificación</h3><p class="sub">Importa un banco en JSON</p></a>
+      <a class="cert-nueva" href="#/importar"><strong>Agregar certificación</strong><span class="sub">Importa un banco de preguntas en JSON</span></a>
     </div>`;
 }
 
@@ -165,21 +215,25 @@ function renderInicio() {
 
 function subTexto(b) {
   const s = stats(b);
-  return `${s.total} preguntas · ${s.rev} revisadas · ${s.ok} correctas${s.rev ? ` · ${s.pct}% de acierto` : ''}${s.marc ? ` · ${s.marc} marcadas` : ''}`;
+  return s.rev ? `${s.rev} de ${s.total} respondidas, ${s.pct}% de acierto` : plural(s.total, 'pregunta', 'preguntas');
 }
 function cabecera(b, tab) {
   return `
-    <nav class="migas"><a href="#/">Certificaciones</a> › ${esc(b.proveedor)} · ${esc(b.codigo)}</nav>
-    <div class="cab"><h1>${esc(b.nombre)}</h1><p class="sub" id="cab-sub">${subTexto(b)}</p></div>
-    <div class="tabs">
-      ${[['banco', 'Banco de preguntas'], ['examen', 'Simulacro de examen'], ['stats', 'Estadísticas']]
-        .map(([k, l]) => `<a href="#/${k}/${enc(b.id)}" class="${tab === k ? 'activo' : ''}">${l}</a>`).join('')}
-    </div>`;
+    <div class="cab">
+      <a class="volver" href="#/">← Certificaciones</a>
+      <h1>${b.codigo ? `${esc(b.codigo)} <span>${esc(b.nombre)}</span>` : esc(b.nombre)}</h1>
+      <p class="sub" id="cab-sub">${subTexto(b)}</p>
+    </div>
+    <nav class="tabs" aria-label="Secciones de ${esc(b.codigo || b.nombre)}">
+      ${[['banco', 'Preguntas'], ['examen', 'Simulacro'], ['stats', 'Estadísticas']]
+        .map(([k, l]) => `<a href="#/${k}/${enc(b.id)}" ${tab === k ? 'class="activo" aria-current="page"' : ''}>${l}</a>`).join('')}
+    </nav>`;
 }
 
 /* ---------- Banco de preguntas ---------- */
 
 const FILTROS_DEF = { dominio: 'todos', dificultad: 'todas', estado: 'todas', orden: 'secuencial', porPagina: 10, busqueda: '' };
+const ESTADOS = [['todas', 'Todas'], ['pendientes', 'Sin responder'], ['incorrectas', 'Falladas'], ['correctas', 'Correctas'], ['marcadas', 'Marcadas']];
 let UI = { bancoId: null, f: null, pagina: 1, orden: null, sel: {}, rev: {} };
 
 function renderBanco(id) {
@@ -209,7 +263,7 @@ function filtrar(b, f) {
     if (!UI.orden) UI.orden = new Map(barajar(b.preguntas.map(q => q.id)).map((id, i) => [id, i]));
     l.sort((a, c) => UI.orden.get(a.id) - UI.orden.get(c.id));
   } else if (f.orden === 'debiles') {
-    const tasa = q => { const r = p[q.id]; return r?.intentos ? r.aciertos / r.intentos : 2; };
+    const tasa = q => { const r = p[q.id]; return r?.intentos ? (r.aciertos || 0) / r.intentos : 2; };
     l.sort((a, c) => tasa(a) - tasa(c));
   }
   return l;
@@ -222,11 +276,22 @@ function paginacion(p, n) {
     if (i === 1 || i === n || Math.abs(i - p) <= 1) nums.push(i);
     else if (nums[nums.length - 1] !== '…') nums.push('…');
   }
-  return `<div class="pag">
+  return `<nav class="pag" aria-label="Páginas">
     <button class="btn sec" data-action="pag" data-p="${p - 1}" ${p <= 1 ? 'disabled' : ''}>Anterior</button>
-    ${nums.map(x => x === '…' ? '<span class="dots">…</span>' : `<button class="pg ${x === p ? 'activo' : ''}" data-action="pag" data-p="${x}">${x}</button>`).join('')}
+    <span class="pag-nums">${nums.map(x => x === '…' ? '<span class="dots">…</span>' : `<button class="pg ${x === p ? 'activo' : ''}" data-action="pag" data-p="${x}" aria-label="Página ${x}" ${x === p ? 'aria-current="page"' : ''}>${x}</button>`).join('')}</span>
     <button class="btn sec" data-action="pag" data-p="${p + 1}" ${p >= n ? 'disabled' : ''}>Siguiente</button>
-  </div>`;
+  </nav>`;
+}
+
+function chipsHtml(b) {
+  return ESTADOS.map(([v, l]) => `<button class="chip ${UI.f.estado === v ? 'activo' : ''}" data-action="estado" data-v="${v}" aria-pressed="${UI.f.estado === v}">${l} <span>${filtrar(b, { ...UI.f, estado: v, orden: 'secuencial' }).length}</span></button>`).join('');
+}
+function mapaHtml(b) {
+  const p = progreso(b.id);
+  return b.preguntas.map((q, i) => {
+    const r = p[q.id] || {};
+    return `<button class="celda ${r.estado || ''} ${r.marcada ? 'marc' : ''} ${UI.visibles.has(q.id) ? 'visible' : ''}" data-action="ir" data-id="${esc(q.id)}" aria-label="Pregunta ${i + 1}, ${r.estado || 'sin responder'}${r.marcada ? ', marcada' : ''}">${i + 1}</button>`;
+  }).join('');
 }
 
 function dibujarBanco(b) {
@@ -237,76 +302,95 @@ function dibujarBanco(b) {
   UI.pagina = Math.min(Math.max(1, UI.pagina), paginas);
   const ini = (UI.pagina - 1) * pp;
   const vis = lista.slice(ini, ini + pp);
+  UI.visibles = new Set(vis.map(q => q.id));
   const num = new Map(b.preguntas.map((q, i) => [q.id, i + 1]));
-  const sel = (name, opts) => `<select data-f="${name}">${opts.map(([v, l]) =>
-    `<option value="${esc(v)}"${String(f[name]) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const activos = ['dominio', 'dificultad'].filter(k => f[k] !== FILTROS_DEF[k]).length;
+  const hayFiltros = activos || f.estado !== 'todas' || f.busqueda;
+  const sel = (name, label, opts) => `<label>${label}<select data-f="${name}">${opts.map(([v, l]) =>
+    `<option value="${esc(v)}"${String(f[name]) === String(v) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
 
-  $app.innerHTML = cabecera(b, 'banco') + `
-    <section class="panel filtros">
-      <label>Dominio ${sel('dominio', [['todos', 'Todos'], ...b.dominios.map(d => [d, d])])}</label>
-      <label>Dificultad ${sel('dificultad', [['todas', 'Todas'], ...Object.entries(DIF)])}</label>
-      <label>Estado ${sel('estado', [['todas', 'Todas'], ['pendientes', 'Sin responder'], ['correctas', 'Correctas'], ['incorrectas', 'Incorrectas'], ['marcadas', 'Marcadas ★']])}</label>
-      <label>Orden ${sel('orden', [['secuencial', 'Secuencial'], ['aleatorio', 'Aleatorio'], ['debiles', 'Más falladas primero']])}</label>
-      <label>Por página ${sel('porPagina', [[5, 5], [10, 10], [20, 20], [50, 50], [0, 'Todas']])}</label>
-      <label class="buscar">Buscar <input type="search" data-f="busqueda" value="${esc(f.busqueda)}" placeholder="Palabra clave…"></label>
-      <div class="filtros-acc">
-        <span class="sub">Puedes limpiar una pregunta o todo tu progreso para repasar desde cero.</span>
-        <span class="grow"></span>
-        ${f.orden === 'aleatorio' ? '<button class="btn sec" data-action="barajar">↻ Barajar</button>' : ''}
-        <button class="btn sec" data-action="limpiar-filtros">Quitar filtros</button>
-        <button class="btn sec peligro" data-action="limpiar-todo">Borrar progreso</button>
-      </div>
-    </section>
-    <p class="resumen">${lista.length ? `${ini + 1}–${ini + vis.length} de ${lista.length} preguntas` : 'Ninguna pregunta coincide con los filtros.'}</p>
-    ${paginacion(UI.pagina, paginas)}
-    <div class="lista">${vis.map(q => tarjeta(b, q, num.get(q.id))).join('')}</div>
-    ${vis.length > 2 ? paginacion(UI.pagina, paginas) : ''}`;
+  conFoco(() => $app, () => {
+    $app.innerHTML = cabecera(b, 'banco') + `
+    <div class="chips" id="chips" role="group" aria-label="Filtrar por estado">${chipsHtml(b)}</div>
+    <div class="dos-col">
+      <aside class="lateral">
+        <div class="buscar">
+          <input type="search" data-f="busqueda" value="${esc(f.busqueda)}" placeholder="Buscar en las preguntas" aria-label="Buscar en las preguntas">
+          <button class="btn sec solo-angosto" data-action="menu" aria-expanded="${!!UI.menu}" aria-controls="mas-filtros">Filtros${activos ? ` (${activos})` : ''}</button>
+        </div>
+        <div id="mas-filtros" class="mas-filtros ${UI.menu ? 'abierto' : ''}">
+          <div class="campos">
+            ${sel('dominio', 'Dominio', [['todos', 'Todos'], ...b.dominios.map(d => [d, d])])}
+            ${sel('dificultad', 'Dificultad', [['todas', 'Todas'], ...Object.entries(DIF)])}
+            ${sel('orden', 'Orden', [['secuencial', 'Secuencial'], ['aleatorio', 'Aleatorio'], ['debiles', 'Más falladas primero']])}
+            ${sel('porPagina', 'Por página', [[5, 5], [10, 10], [20, 20], [50, 50], [0, 'Todas']])}
+          </div>
+          ${f.orden === 'aleatorio' ? '<button class="btn sec chico" data-action="barajar">Barajar de nuevo</button>' : ''}
+          <h2 class="rotulo">Ir a una pregunta</h2>
+          <div class="mapa" id="mapa">${mapaHtml(b)}</div>
+          <button class="btn link peligro" data-action="limpiar-todo">Borrar mi progreso</button>
+        </div>
+      </aside>
+      <section id="resultados" aria-label="Preguntas" tabindex="-1">
+        <p class="resumen">${lista.length ? `${ini + 1}–${ini + vis.length} de ${plural(lista.length, 'pregunta', 'preguntas')}` : ''}
+          ${lista.length && hayFiltros ? '<button class="btn link" data-action="limpiar-filtros">Quitar filtros</button>' : ''}</p>
+        ${lista.length ? vis.map(q => tarjeta(b, q, num.get(q.id))).join('') : `
+          <div class="panel vacio"><h2>Ninguna pregunta coincide</h2><p class="sub">Prueba con otra búsqueda o quita los filtros.</p>
+          <button class="btn" data-action="limpiar-filtros">Quitar filtros</button></div>`}
+        ${paginacion(UI.pagina, paginas)}
+      </section>
+    </div>`;
+  });
 }
 
 function opcionesHtml(q, sel, rev, action) {
-  return q.opciones.map((o, i) => {
+  const multi = q.correctas.length > 1;
+  return `<div class="opts ${multi ? 'multi' : ''}">${q.opciones.map((o, i) => {
+    const elegida = sel.includes(i), buena = q.correctas.includes(i);
     let c = 'opt';
-    if (sel.includes(i)) c += ' sel';
-    if (rev) { if (q.correctas.includes(i)) c += ' ok'; else if (sel.includes(i)) c += ' bad'; }
-    return `<button class="${c}" data-action="${action}" data-i="${i}" ${rev ? 'disabled' : ''}>
-      <span class="letra">${LETRAS[i]}</span><span class="otxt">${txt(o)}</span>
-      ${rev && q.correctas.includes(i) ? '<span class="marca">✓</span>' : rev && sel.includes(i) ? '<span class="marca">✗</span>' : ''}
+    if (elegida) c += ' sel';
+    if (rev) c += buena ? ' ok' : elegida ? ' bad' : ' apagada';
+    const nota = !rev ? '' : buena ? (elegida ? 'Tu respuesta, correcta' : 'Correcta') : elegida ? 'Tu respuesta' : '';
+    return `<button class="${c}" data-action="${action}" data-i="${i}" aria-pressed="${elegida}" ${rev ? 'disabled' : ''}>
+      <span class="letra">${LETRAS[i]}</span><span class="otxt">${txt(o)}${nota ? `<span class="nota">${nota}</span>` : ''}</span>
     </button>`;
-  }).join('');
+  }).join('')}</div>`;
 }
 
 function feedbackHtml(q, sel) {
   const ok = sel.length && igual(sel, q.correctas);
   const cls = !sel.length ? 'f-neutro' : ok ? 'f-ok' : 'f-bad';
-  const titulo = !sel.length ? 'Respuesta' : ok ? '¡Correcto!' : 'Incorrecto';
-  return `<div class="feedback ${cls}">
-    <strong>${titulo}</strong> — respuesta correcta: ${q.correctas.map(i => LETRAS[i]).join(', ')}.
+  const letras = q.correctas.map(i => LETRAS[i]).join(' y ');
+  const es = q.correctas.length > 1 ? `Las correctas son ${letras}` : `La correcta es la ${letras}`;
+  return `<div class="feedback ${cls}" tabindex="-1">
+    <strong>${!sel.length ? es : ok ? 'Correcto' : `Incorrecto. ${es}`}</strong>
     ${q.explicacion ? `<p>${txt(q.explicacion)}</p>` : ''}
   </div>`;
 }
+
+const metaHtml = (q, n) => `<p class="meta"><strong>Pregunta ${n}</strong><span>${esc(q.dominio)}</span><span>${DIF[q.dificultad]}</span></p>`;
+const pistaHtml = q => q.correctas.length > 1 ? `<p class="hint">Elige ${q.correctas.length} respuestas</p>` : '';
 
 function tarjeta(b, q, num) {
   const r = progreso(b.id)[q.id] || {};
   const sel = UI.sel[q.id] || [];
   const rev = !!UI.rev[q.id];
-  const multi = q.correctas.length > 1;
   const badge = r.estado
-    ? `<span class="tag ${r.estado === 'correcta' ? 't-ok' : 't-bad'}">${r.estado === 'correcta' ? '✓ Correcta' : '✗ Incorrecta'}${r.intentos > 1 ? ` · ${r.aciertos || 0}/${r.intentos}` : ''}</span>`
+    ? `<span class="${r.estado === 'correcta' ? 'c-ok' : 'c-bad'}">${r.estado === 'correcta' ? 'Acertada' : 'Fallada'}${r.intentos > 1 ? ` (${r.aciertos || 0} de ${r.intentos})` : ''}</span>`
     : '';
-  return `<article class="card" data-q="${esc(q.id)}">
-    <header class="card-head">
-      <span class="num">Pregunta #${num}</span>
-      <button class="estrella ${r.marcada ? 'on' : ''}" data-action="marcar" title="Marcar para repasar">${r.marcada ? '★' : '☆'}</button>
+  return `<article class="card" data-q="${esc(q.id)}" tabindex="-1">
+    <header class="card-head">${metaHtml(q, num)}
+      <div class="card-der">${badge}<button class="estrella ${r.marcada ? 'on' : ''}" data-action="marcar" aria-pressed="${!!r.marcada}" aria-label="Marcar para repasar" title="Marcar para repasar">${r.marcada ? '★' : '☆'}</button></div>
     </header>
-    <div class="tags"><span class="tag t-dom">${esc(q.dominio)}</span><span class="tag t-${q.dificultad}">${DIF[q.dificultad]}</span>${multi ? '<span class="tag t-multi">Múltiple</span>' : ''}${badge}</div>
     <p class="enunciado">${txt(q.pregunta)}</p>
-    ${multi ? `<p class="hint">Selecciona ${q.correctas.length} respuestas.</p>` : ''}
-    <div class="opts">${opcionesHtml(q, sel, rev, 'opt')}</div>
+    ${pistaHtml(q)}
+    ${opcionesHtml(q, sel, rev, 'opt')}
     ${rev ? feedbackHtml(q, sel) : ''}
-    <div class="card-acc">
+    <div class="acciones">
       ${rev ? '<button class="btn sec" data-action="reintentar">Intentar de nuevo</button>'
-            : `<button class="btn" data-action="revelar">${sel.length ? 'Comprobar' : 'Revelar respuesta'}</button>`}
-      ${r.estado || r.marcada ? '<button class="btn link" data-action="limpiar-q">Limpiar esta pregunta</button>' : ''}
+            : sel.length ? '<button class="btn" data-action="revelar">Comprobar</button>'
+            : '<button class="btn sec" data-action="revelar">Ver respuesta</button>'}
+      ${r.estado ? '<button class="btn link" data-action="limpiar-q">Olvidar mi respuesta</button>' : ''}
     </div>
   </article>`;
 }
@@ -314,10 +398,12 @@ function tarjeta(b, q, num) {
 function redibujarCard(qid) {
   const b = getBanco(UI.bancoId);
   const i = b.preguntas.findIndex(x => x.id === qid);
-  const el = $app.querySelector(`.card[data-q="${CSS.escape(qid)}"]`);
-  if (el && i >= 0) el.outerHTML = tarjeta(b, b.preguntas[i], i + 1);
-  const sub = $('#cab-sub');
-  if (sub) sub.textContent = subTexto(b);
+  const buscar = () => $app.querySelector(`.card[data-q="${CSS.escape(qid)}"]`);
+  if (!buscar() || i < 0) return;
+  conFoco(buscar, () => { buscar().outerHTML = tarjeta(b, b.preguntas[i], i + 1); });
+  $('#cab-sub').textContent = subTexto(b);
+  $('#chips').innerHTML = chipsHtml(b);
+  $('#mapa').innerHTML = mapaHtml(b);
 }
 
 function guardarFiltros() {
@@ -329,96 +415,104 @@ function guardarFiltros() {
 
 /* ---------- Simulacro de examen ---------- */
 
+const minutosPara = (b, n) => Math.max(1, Math.round((b.examen.minutos * n) / b.examen.preguntas));
+
 function renderExamen(id) {
   const b = getBanco(id);
   if (!b) return noEncontrado();
   const ex = LS.get(K.exam, null);
   if (ex && ex.bancoId === id) {
     ex.ids = ex.ids.filter(qid => b.preguntas.some(q => q.id === qid));
+    ex.actual = Math.min(ex.actual, Math.max(0, ex.ids.length - 1));
     if (ex.ids.length) return dibujarExamen(b, ex);
     LS.del(K.exam);
   }
   const otro = ex && ex.bancoId !== id ? getBanco(ex.bancoId) : null;
   const hist = LS.get(K.hist, []).filter(h => h.bancoId === id).reverse();
   const n = Math.min(b.examen.preguntas, b.preguntas.length);
-  const min = Math.max(1, Math.round((b.examen.minutos * n) / b.examen.preguntas));
+  const atajos = [...new Set([10, 20, 30].filter(x => x < n).slice(0, 2).concat(n))];
 
   $app.innerHTML = cabecera(b, 'examen') + `
-    ${otro ? `<div class="aviso">Tienes un simulacro sin terminar de <a href="#/examen/${enc(ex.bancoId)}">${esc(otro.nombre)}</a>. Si empiezas uno nuevo, ese se descarta.</div>` : ''}
+    ${otro ? `<div class="aviso"><span>Tienes un simulacro de <strong>${esc(otro.codigo || otro.nombre)}</strong> sin terminar. Si empiezas otro, ese se descarta.</span><a class="btn chico" href="#/examen/${enc(ex.bancoId)}">Continuar</a></div>` : ''}
     <section class="panel">
-      <h2>Configura tu simulacro</h2>
-      <p class="sub">Examen real ${esc(b.codigo)}: ${b.examen.preguntas} preguntas · ${b.examen.minutos} min · aprobado con ${b.examen.aprobado}%.
-      Las respuestas se corrigen al final, como en el examen.</p>
-      <div class="form-grid">
-        <label>Número de preguntas <input type="number" id="ex-n" min="1" max="${b.preguntas.length}" value="${n}"></label>
-        <label>Minutos (0 = sin límite) <input type="number" id="ex-min" min="0" value="${min}"></label>
-        <label>Tomar preguntas de
+      <h2>Nuevo simulacro</h2>
+      <p class="sub">El examen real tiene ${b.examen.preguntas} preguntas, dura ${b.examen.minutos} minutos y se aprueba con ${b.examen.aprobado}%. Verás las respuestas al terminar.</p>
+      <div class="chips" role="group" aria-label="Duración">
+        ${atajos.map(x => `<button class="chip ${x === n ? 'activo' : ''}" data-action="ex-atajo" data-n="${x}" aria-pressed="${x === n}">${plural(x, 'pregunta', 'preguntas')} <span>${minutosPara(b, x)} min</span></button>`).join('')}
+      </div>
+      <div class="campos en-fila">
+        <label>Preguntas<input type="number" id="ex-n" min="1" max="${b.preguntas.length}" value="${n}" inputmode="numeric"></label>
+        <label>Minutos (0: sin límite)<input type="number" id="ex-min" min="0" value="${minutosPara(b, n)}" inputmode="numeric"></label>
+        <label>Tomarlas de
           <select id="ex-fuente">
             <option value="todas">Todo el banco</option>
-            <option value="pendientes">Solo sin responder</option>
-            <option value="falladas">Solo falladas</option>
-            <option value="marcadas">Solo marcadas</option>
+            <option value="pendientes">Sin responder</option>
+            <option value="falladas">Falladas</option>
+            <option value="marcadas">Marcadas</option>
           </select>
         </label>
       </div>
       <fieldset class="doms"><legend>Dominios</legend>
-        ${b.dominios.map(d => `<label class="chk"><input type="checkbox" class="ex-dom" value="${esc(d)}" checked> ${esc(d)} <small>(${b.preguntas.filter(q => q.dominio === d).length})</small></label>`).join('')}
+        ${b.dominios.map(d => `<label class="chk"><input type="checkbox" class="ex-dom" value="${esc(d)}" checked><span>${esc(d)}</span><small>${b.preguntas.filter(q => q.dominio === d).length}</small></label>`).join('')}
       </fieldset>
       <button class="btn grande" data-action="ex-empezar">Empezar simulacro</button>
     </section>
-    ${hist.length ? `<section class="panel"><h2>Historial</h2>${tablaHist(hist)}</section>` : ''}`;
+    ${hist.length ? `<section class="panel"><h2>Simulacros anteriores</h2>${tablaHist(hist)}</section>` : ''}`;
 }
 
 function tablaHist(hist) {
-  return `<table class="tabla"><thead><tr><th>Fecha</th><th>Preguntas</th><th>Resultado</th><th>Tiempo</th><th></th></tr></thead><tbody>
+  return `<div class="tabla-scroll"><table class="tabla"><thead><tr><th>Fecha</th><th>Resultado</th><th>Aciertos</th><th>Tiempo</th><th><span class="oculto">Revisión</span></th></tr></thead><tbody>
     ${hist.map(h => `<tr>
       <td>${new Date(h.ts).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' })}</td>
-      <td>${h.total}</td>
-      <td><span class="${h.aprobado ? 'c-ok' : 'c-bad'}"><strong>${h.pct}%</strong> ${h.aprobado ? 'Aprobado' : 'No aprobado'}</span></td>
+      <td class="${h.aprobado ? 'c-ok' : 'c-bad'}">${h.pct}% ${h.aprobado ? 'Aprobado' : 'No aprobado'}</td>
+      <td>${h.ok} de ${h.total}</td>
       <td>${fmtTiempo(h.seg)}</td>
-      <td><a href="#/resultado/${enc(h.bancoId)}/${h.ts}">Ver revisión</a></td>
+      <td><a href="#/resultado/${enc(h.bancoId)}/${h.ts}">Revisar</a></td>
     </tr>`).join('')}
-  </tbody></table>`;
+  </tbody></table></div>`;
 }
 
 function dibujarExamen(b, ex) {
+  document.body.classList.add('en-examen');
   const qid = ex.ids[ex.actual];
   const q = b.preguntas.find(x => x.id === qid);
   const sel = ex.resp[qid] || [];
-  const multi = q.correctas.length > 1;
   const respondidas = ex.ids.filter(id => (ex.resp[id] || []).length).length;
   const marcada = ex.marcadas.includes(qid);
 
-  $app.innerHTML = `
-    <div class="ex-barra">
-      <div><strong>${esc(b.codigo || b.nombre)}</strong> · Pregunta ${ex.actual + 1} de ${ex.ids.length} · ${respondidas} respondidas</div>
-      <div class="ex-der">
-        ${ex.minutos ? '<span id="timer" class="timer">--:--</span>' : ''}
-        <button class="btn" data-action="ex-terminar">Terminar y calificar</button>
-      </div>
-    </div>
-    <div class="progreso-ex"><span style="width:${(respondidas / ex.ids.length) * 100}%"></span></div>
-    <article class="card examen">
-      <header class="card-head">
-        <span class="num">Pregunta ${ex.actual + 1}</span>
-        <button class="btn sec chico ${marcada ? 'on' : ''}" data-action="ex-marcar">${marcada ? '⚑ Marcada para revisar' : '⚐ Marcar para revisar'}</button>
-      </header>
-      <div class="tags"><span class="tag t-dom">${esc(q.dominio)}</span>${multi ? '<span class="tag t-multi">Múltiple</span>' : ''}</div>
-      <p class="enunciado">${txt(q.pregunta)}</p>
-      ${multi ? `<p class="hint">Selecciona ${q.correctas.length} respuestas.</p>` : ''}
-      <div class="opts">${opcionesHtml(q, sel, false, 'ex-opt')}</div>
-      <div class="card-acc entre">
-        <button class="btn sec" data-action="ex-nav" data-d="-1" ${ex.actual === 0 ? 'disabled' : ''}>← Anterior</button>
-        <span class="atajos">Teclado: 1–${q.opciones.length} o A–${LETRAS[q.opciones.length - 1]} para responder · ← → para moverte</span>
-        <button class="btn" data-action="ex-nav" data-d="1" ${ex.actual === ex.ids.length - 1 ? 'disabled' : ''}>Siguiente →</button>
-      </div>
-    </article>
-    <section class="panel">
-      <h3>Mapa del examen</h3>
-      <div class="mapa">${ex.ids.map((id, i) => `<button class="celda ${i === ex.actual ? 'actual' : ''} ${(ex.resp[id] || []).length ? 'resp' : ''} ${ex.marcadas.includes(id) ? 'marc' : ''}" data-action="ex-ir" data-i="${i}">${i + 1}</button>`).join('')}</div>
-      <p class="leyenda"><span class="celda resp"></span> respondida <span class="celda marc"></span> marcada <span class="celda actual"></span> actual</p>
-      <button class="btn link peligro" data-action="ex-abandonar">Abandonar simulacro sin guardar</button>
-    </section>`;
+  conFoco(() => $app, () => {
+    $app.innerHTML = `
+    <div class="ex-barra"><div class="ex-barra-in">
+      <a href="#/" title="Se guarda y el reloj sigue corriendo">Salir</a>
+      <p><strong>${esc(b.codigo || b.nombre)}</strong><span>${respondidas} de ${ex.ids.length} respondidas</span></p>
+      ${ex.minutos ? '<span id="timer" class="timer" role="timer">--:--</span>' : ''}
+      <button class="btn" data-action="ex-terminar">Terminar</button>
+    </div></div>
+    <div class="dos-col examen">
+      <article class="card">
+        <header class="card-head"><p class="meta"><strong>Pregunta ${ex.actual + 1} de ${ex.ids.length}</strong><span>${esc(q.dominio)}</span></p>
+          <button class="btn sec chico ${marcada ? 'on' : ''}" data-action="ex-marcar" aria-pressed="${marcada}">${marcada ? 'Marcada' : 'Marcar'}</button>
+        </header>
+        <p class="enunciado">${txt(q.pregunta)}</p>
+        ${pistaHtml(q)}
+        ${opcionesHtml(q, sel, false, 'ex-opt')}
+        <div class="acciones entre">
+          <button class="btn sec" data-action="ex-nav" data-d="-1" ${ex.actual === 0 ? 'disabled' : ''}>Anterior</button>
+          <button class="btn" data-action="ex-nav" data-d="1" ${ex.actual === ex.ids.length - 1 ? 'disabled' : ''}>Siguiente</button>
+        </div>
+      </article>
+      <aside class="lateral">
+        <h2 class="rotulo">Hoja de respuestas</h2>
+        <div class="mapa">${ex.ids.map((id, i) => {
+          const r = (ex.resp[id] || []).length, m = ex.marcadas.includes(id);
+          return `<button class="celda ${i === ex.actual ? 'actual' : ''} ${r ? 'resp' : ''} ${m ? 'marc' : ''}" data-action="ex-ir" data-i="${i}" aria-label="Pregunta ${i + 1}${r ? ', respondida' : ''}${m ? ', marcada' : ''}" ${i === ex.actual ? 'aria-current="true"' : ''}>${i + 1}</button>`;
+        }).join('')}</div>
+        <p class="leyenda"><span><i class="celda resp"></i>Respondida</span><span><i class="celda marc"></i>Marcada</span></p>
+        <p class="sub atajos">Con el teclado: <kbd>A</kbd> a <kbd>${LETRAS[q.opciones.length - 1]}</kbd> para responder, <kbd>←</kbd> <kbd>→</kbd> para moverte.</p>
+        <button class="btn link peligro" data-action="ex-abandonar">Abandonar simulacro</button>
+      </aside>
+    </div>`;
+  });
   if (ex.minutos) iniciarTimer(ex);
 }
 
@@ -427,7 +521,7 @@ function iniciarTimer(ex) {
   const tick = () => {
     const r = (fin - Date.now()) / 1000;
     const el = document.getElementById('timer');
-    if (el) { el.textContent = '⏱ ' + fmtTiempo(r); el.classList.toggle('poco', r < 300); }
+    if (el) { el.textContent = fmtTiempo(r); el.classList.toggle('poco', r < 300); }
     if (r <= 0) { clearInterval(timer); timer = null; terminarExamen(true); }
   };
   clearInterval(timer);
@@ -471,9 +565,9 @@ function barras(rows) {
     const p = r.total ? Math.round((r.ok / r.total) * 100) : 0;
     return `<div class="fila">
       <span class="lbl">${esc(r.d)}</span>
-      <div class="barra"><span class="${p >= 70 ? '' : p >= 50 ? 'media' : 'baja'}" style="width:${p}%"></span></div>
-      <span class="val">${r.total ? p + '%' : '—'} <small>(${r.ok}/${r.total})</small></span>
-      ${r.extra || ''}
+      <span class="val">${r.total ? p + '%' : '–'} <small>${r.ok} de ${r.total}</small></span>
+      <div class="barra"><span class="${r.corte && p < r.corte ? 'baja' : ''}" style="width:${p}%"></span></div>
+      ${r.extra ? `<div class="extra">${r.extra}</div>` : ''}
     </div>`;
   }).join('')}</div>`;
 }
@@ -483,36 +577,38 @@ function renderResultado(id, ts) {
   const h = LS.get(K.hist, []).find(x => x.bancoId === id && String(x.ts) === ts);
   if (!b || !h) return noEncontrado();
   const soloMal = !!UI.resSoloMal;
-  const items = h.detalle.map((x, i) => ({ ...x, n: i + 1, q: b.preguntas.find(q => q.id === x.id) }))
-    .filter(x => x.q && (!soloMal || !x.bien));
+  const todas = h.detalle.map((x, i) => ({ ...x, n: i + 1, q: b.preguntas.find(q => q.id === x.id) }));
+  const items = todas.filter(x => x.q && (!soloMal || !x.bien));
+  const clase = x => x.bien ? 'correcta' : x.r.length ? 'incorrecta' : '';
 
-  $app.innerHTML = cabecera(b, 'examen') + `
-    <section class="panel resultado ${h.aprobado ? 'r-ok' : 'r-bad'}">
+  conFoco(() => $app, () => {
+    $app.innerHTML = cabecera(b, 'examen') + `
+    <section class="panel resultado">
       <div class="score">
-        <div class="pct">${h.pct}%</div>
-        <div>
-          <h2>${h.aprobado ? '¡Aprobado! 🎉' : 'No aprobado — ¡a seguir practicando!'}</h2>
-          <p>${h.ok} de ${h.total} correctas · mínimo ${b.examen.aprobado}% · tiempo ${fmtTiempo(h.seg)}${h.auto ? ' · se acabó el tiempo' : ''}</p>
-          <p class="sub">${new Date(h.ts).toLocaleString('es')}</p>
-        </div>
+        <p class="pct ${h.aprobado ? 'c-ok' : 'c-bad'}">${h.pct}%</p>
+        <div><h2>${h.aprobado ? 'Aprobado' : 'No aprobado'}</h2>
+          <p>${h.ok} de ${h.total} correctas en ${fmtTiempo(h.seg)}. Se aprueba con ${b.examen.aprobado}%.${h.auto ? ' Se acabó el tiempo.' : ''}</p>
+          <p class="sub">${new Date(h.ts).toLocaleString('es', { dateStyle: 'long', timeStyle: 'short' })}</p></div>
       </div>
       <h3>Por dominio</h3>
-      ${barras(Object.entries(h.porDom).map(([d, v]) => ({ d, ok: v.ok, total: v.total })))}
-      <div class="card-acc"><a class="btn" href="#/examen/${enc(id)}">Nuevo simulacro</a><a class="btn sec" href="#/stats/${enc(id)}">Ver estadísticas</a></div>
+      ${barras(Object.entries(h.porDom).map(([d, v]) => ({ d, ok: v.ok, total: v.total, corte: b.examen.aprobado })))}
+      <h3>Hoja de respuestas</h3>
+      <div class="mapa">${todas.map(x => `<button class="celda ${clase(x)}" data-action="res-ir" data-n="${x.n}" aria-label="Pregunta ${x.n}, ${clase(x) || 'sin responder'}">${x.n}</button>`).join('')}</div>
+      <div class="acciones"><a class="btn" href="#/examen/${enc(id)}">Nuevo simulacro</a><a class="btn sec" href="#/stats/${enc(id)}">Ver estadísticas</a></div>
     </section>
     <div class="res-filtro">
       <h2>Revisión</h2>
-      <label class="chk"><input type="checkbox" data-action="res-filtro" ${soloMal ? 'checked' : ''}> Solo incorrectas y sin responder</label>
+      <label class="chk"><input type="checkbox" data-action="res-filtro" ${soloMal ? 'checked' : ''}><span>Solo incorrectas y sin responder</span></label>
     </div>
-    <div class="lista">${items.length ? items.map(x => `
-      <article class="card">
-        <header class="card-head"><span class="num">Pregunta ${x.n}</span>
-          <span class="tag ${x.bien ? 't-ok' : 't-bad'}">${x.bien ? '✓ Correcta' : x.r.length ? '✗ Incorrecta' : '— Sin responder'}</span></header>
-        <div class="tags"><span class="tag t-dom">${esc(x.q.dominio)}</span><span class="tag t-${x.q.dificultad}">${DIF[x.q.dificultad]}</span></div>
+    <div class="angosto">${items.length ? items.map(x => `
+      <article class="card" id="rev-${x.n}" tabindex="-1">
+        <header class="card-head">${metaHtml(x.q, x.n)}
+          <span class="${x.bien ? 'c-ok' : 'c-bad'}">${x.bien ? 'Correcta' : x.r.length ? 'Incorrecta' : 'Sin responder'}</span></header>
         <p class="enunciado">${txt(x.q.pregunta)}</p>
-        <div class="opts">${opcionesHtml(x.q, x.r, true, '')}</div>
+        ${opcionesHtml(x.q, x.r, true, '')}
         ${feedbackHtml(x.q, x.r)}
-      </article>`).join('') : '<p class="sub">¡Nada que revisar aquí!</p>'}</div>`;
+      </article>`).join('') : '<p class="sub">Acertaste todas.</p>'}</div>`;
+  });
 }
 
 /* ---------- Estadísticas ---------- */
@@ -522,42 +618,43 @@ function renderStats(id) {
   if (!b) return noEncontrado();
   const hist = LS.get(K.hist, []).filter(h => h.bancoId === id);
   const s = stats(b);
+  const falladas = s.rev - s.ok;
   const btnPract = (estado, dom, label) =>
-    `<button class="btn link" data-action="practicar" data-id="${esc(id)}" data-estado="${estado}" data-dom="${esc(dom || 'todos')}">${label}</button>`;
+    `<button class="btn ${dom ? 'link' : 'sec'}" data-action="practicar" data-id="${esc(id)}" data-estado="${estado}" data-dom="${esc(dom || 'todos')}">${label}</button>`;
   const filas = (grupos, campo, etiqueta) => grupos.map(g => {
     const st = stats(b, q => q[campo] === g);
-    return { d: etiqueta(g), ok: st.ok, total: st.rev, cobertura: st.total ? Math.round((st.rev / st.total) * 100) : 0, st, g };
-  });
-  const dom = filas(b.dominios, 'dominio', x => x);
-  const dif = filas(Object.keys(DIF), 'dificultad', x => DIF[x]).filter(r => r.st.total);
+    return { d: etiqueta(g), ok: st.ok, total: st.rev, st, g, corte: b.examen.aprobado };
+  }).filter(r => r.st.total);
+  const visto = r => `<span>Respondiste ${r.st.rev} de ${r.st.total}</span>`;
 
   $app.innerHTML = cabecera(b, 'stats') + `
-    <div class="kpis">
-      <div class="kpi"><span class="kv">${s.rev}<small>/${s.total}</small></span><span class="kl">Revisadas</span></div>
-      <div class="kpi"><span class="kv">${s.rev ? s.pct + '%' : '—'}</span><span class="kl">Acierto en práctica</span></div>
-      <div class="kpi"><span class="kv">${s.rev - s.ok}</span><span class="kl">Falladas (último intento)</span></div>
-      <div class="kpi"><span class="kv">${hist.length ? Math.max(...hist.map(h => h.pct)) + '%' : '—'}</span><span class="kl">Mejor simulacro</span></div>
-    </div>
     <section class="panel">
-      <h2>Acierto por dominio</h2>
-      <p class="sub">Porcentaje de acierto sobre las preguntas que ya respondiste en cada dominio.</p>
-      ${barras(dom.map(r => ({ ...r, extra: `<span class="cob">${r.cobertura}% visto</span>${r.st.rev - r.st.ok ? btnPract('incorrectas', r.g, 'Repasar falladas') : ''}` })))}
-    </section>
-    <section class="panel">
-      <h2>Por dificultad</h2>
-      ${barras(dif.map(r => ({ ...r, extra: `<span class="cob">${r.cobertura}% visto</span>` })))}
-    </section>
-    <section class="panel">
-      <h2>Repaso rápido</h2>
-      <div class="card-acc">
-        ${btnPract('incorrectas', '', `Practicar las ${s.rev - s.ok} falladas`)}
-        ${btnPract('pendientes', '', `Ver las ${s.total - s.rev} sin responder`)}
-        ${btnPract('marcadas', '', `Repasar las ${s.marc} marcadas`)}
+      <dl class="datos grandes">
+        <div><dt>Respondidas</dt><dd>${s.rev}<small> de ${s.total}</small></dd></div>
+        <div><dt>Acierto</dt><dd>${s.rev ? s.pct + '%' : '–'}</dd></div>
+        <div><dt>Falladas</dt><dd>${falladas}</dd></div>
+        <div><dt>Mejor simulacro</dt><dd>${hist.length ? Math.max(...hist.map(h => h.pct)) + '%' : '–'}</dd></div>
+      </dl>
+      ${hoja(estadosDe(b))}
+      <div class="acciones">
+        ${falladas ? btnPract('incorrectas', '', `Repasar falladas (${falladas})`) : ''}
+        ${s.total - s.rev ? btnPract('pendientes', '', `Ver sin responder (${s.total - s.rev})`) : ''}
+        ${s.marc ? btnPract('marcadas', '', `Repasar marcadas (${s.marc})`) : ''}
       </div>
     </section>
-    ${hist.length ? `<section class="panel"><h2>Evolución de simulacros</h2>
-      <div class="evol">${hist.slice(-20).map(h => `<a href="#/resultado/${enc(id)}/${h.ts}" class="col ${h.aprobado ? 'ok' : 'bad'}" title="${h.pct}% — ${new Date(h.ts).toLocaleDateString('es')}"><span style="height:${Math.max(4, h.pct)}%"></span><small>${h.pct}</small></a>`).join('')}
-        <div class="linea" style="bottom:${b.examen.aprobado}%"><span>${b.examen.aprobado}%</span></div></div>
+    <section class="panel">
+      <h2>Acierto por dominio</h2>
+      <p class="sub">En rojo, los dominios por debajo del ${b.examen.aprobado}% que pide el examen.</p>
+      ${barras(filas(b.dominios, 'dominio', x => x).map(r => ({ ...r, extra: visto(r) + (r.st.rev - r.st.ok ? btnPract('incorrectas', r.g, 'Repasar falladas') : '') })))}
+    </section>
+    <section class="panel">
+      <h2>Acierto por dificultad</h2>
+      ${barras(filas(Object.keys(DIF), 'dificultad', x => DIF[x]).map(r => ({ ...r, extra: visto(r) })))}
+    </section>
+    ${hist.length ? `<section class="panel"><h2>Simulacros</h2>
+      <div class="evol" style="--corte:${b.examen.aprobado}">
+        ${hist.slice(-20).map(h => `<a href="#/resultado/${enc(id)}/${h.ts}" class="col ${h.aprobado ? 'ok' : 'bad'}" aria-label="${h.pct}%, ${new Date(h.ts).toLocaleDateString('es')}"><span style="height:${Math.max(2, h.pct)}%"></span><small>${h.pct}%</small></a>`).join('')}
+        <div class="linea"><span>Aprobado ${b.examen.aprobado}%</span></div></div>
       ${tablaHist([...hist].reverse())}</section>` : ''}`;
 }
 
@@ -641,43 +738,42 @@ function descargar(nombre, obj) {
 function renderImportar() {
   const imp = LS.get(K.imp, []);
   $app.innerHTML = `
-    <nav class="migas"><a href="#/">Certificaciones</a> › Importar y respaldo</nav>
-    <div class="cab"><h1>Agregar certificaciones</h1></div>
+    <div class="cab"><a class="volver" href="#/">← Certificaciones</a><h1>Importar y respaldo</h1></div>
+    <div class="angosto">
     <section class="panel">
-      <h2>Importar banco de preguntas (JSON)</h2>
-      <p class="sub">Sube un archivo <code>.json</code> o pega el contenido. Si el <code>id</code> coincide con un banco que ya existe, las preguntas se <strong>agregan</strong> a ese banco (las que tengan el mismo <code>id</code> de pregunta se reemplazan). También puedes pegar una lista de bancos.</p>
-      <input type="file" id="imp-file" accept=".json,application/json">
-      <textarea id="imp-txt" rows="9" spellcheck="false" placeholder='{"id": "...", "nombre": "...", "preguntas": [ ... ]}'></textarea>
-      <div class="card-acc"><button class="btn" data-action="importar">Importar</button><button class="btn sec" data-action="plantilla">Descargar plantilla</button></div>
-      <div id="imp-msg"></div>
+      <h2>Importar preguntas</h2>
+      <p class="sub">Elige un archivo JSON o pega su contenido. Si el banco ya existe, las preguntas se suman; las que tengan el mismo <code>id</code> se reemplazan.</p>
+      <div class="acciones"><label class="btn">Elegir archivo<input type="file" id="imp-file" accept=".json,application/json"></label><button class="btn sec" data-action="plantilla">Descargar plantilla</button></div>
+      <label>O pega el JSON aquí<textarea id="imp-txt" rows="6" spellcheck="false" placeholder='{"id": "...", "nombre": "...", "preguntas": [ ... ]}'></textarea></label>
+      <button class="btn sec" data-action="importar">Importar texto</button>
+      <div id="imp-msg" role="status"></div>
+      <details><summary>Ver el formato</summary>
+        <pre tabindex="0"><code>${esc(JSON.stringify(PLANTILLA, null, 2))}</code></pre>
+        <ul class="notas">
+          <li><code>correctas</code>: posiciones de las opciones correctas, empezando en 0. Con más de una, la pregunta es de selección múltiple.</li>
+          <li><code>dificultad</code>: <code>facil</code>, <code>intermedio</code> o <code>dificil</code>.</li>
+          <li><code>examen</code> (opcional): preguntas, minutos y porcentaje para aprobar del examen real.</li>
+        </ul>
+      </details>
+      <details><summary>Generar preguntas con una IA</summary>
+        <p class="sub">Cambia lo que está entre corchetes e importa el JSON que te devuelva. Revisa las respuestas: una IA también se equivoca.</p>
+        <pre class="prompt" tabindex="0">${esc(PROMPT)}</pre>
+        <button class="btn sec" data-action="copiar-prompt">Copiar prompt</button>
+      </details>
     </section>
-    <section class="panel">
-      <h2>Bancos importados</h2>
-      ${imp.length ? `<ul class="lista-imp">${imp.map(b => `<li>
-        <div><strong>${esc(b.nombre)}</strong><br><span class="sub">${esc(b.id)} · ${b.preguntas.length} preguntas</span></div>
-        <div><button class="btn sec chico" data-action="exportar-banco" data-id="${esc(b.id)}">Descargar</button>
+    ${imp.length ? `<section class="panel"><h2>Bancos importados</h2>
+      <ul class="lista-imp">${imp.map(b => `<li>
+        <div><strong>${esc(b.nombre)}</strong><span class="sub">${plural(b.preguntas.length, 'pregunta', 'preguntas')}</span></div>
+        <div class="acciones"><button class="btn sec chico" data-action="exportar-banco" data-id="${esc(b.id)}">Descargar</button>
         <button class="btn link peligro" data-action="eliminar-banco" data-id="${esc(b.id)}">Eliminar</button></div>
-      </li>`).join('')}</ul>` : '<p class="sub">Todavía no importaste ninguno.</p>'}
-    </section>
+      </li>`).join('')}</ul></section>` : ''}
     <section class="panel">
       <h2>Respaldo</h2>
-      <p class="sub">Tu progreso, historial y bancos importados viven en el almacenamiento de este navegador. Descarga un respaldo para no perderlos o para pasarlos a otra computadora.</p>
-      <div class="card-acc"><button class="btn" data-action="respaldo">Descargar respaldo</button>
-      <label class="btn sec">Restaurar respaldo<input type="file" id="rest-file" accept=".json,application/json" hidden></label></div>
+      <p class="sub">Tu progreso, tus simulacros y los bancos importados se guardan solo en este navegador. Descarga un respaldo para no perderlos o para llevarlos a otro equipo.</p>
+      <div class="acciones"><button class="btn sec" data-action="respaldo">Descargar respaldo</button>
+      <label class="btn sec">Restaurar respaldo<input type="file" id="rest-file" accept=".json,application/json"></label></div>
     </section>
-    <section class="panel">
-      <h2>Formato del JSON</h2>
-      <pre><code>${esc(JSON.stringify(PLANTILLA, null, 2))}</code></pre>
-      <ul class="notas">
-        <li><code>correctas</code>: índices de las opciones correctas, empezando en 0. Con más de uno, la pregunta es de selección múltiple.</li>
-        <li><code>dificultad</code>: <code>facil</code>, <code>intermedio</code> o <code>dificil</code>.</li>
-        <li><code>examen</code> (opcional): preguntas, minutos y porcentaje para aprobar del examen real. Se usa en el simulacro.</li>
-      </ul>
-      <h3>Tip: genera preguntas con una IA</h3>
-      <p class="sub">Pega este prompt (cambiando lo que está entre corchetes) y luego importa el JSON que te devuelva. Revisa las respuestas: una IA también se equivoca.</p>
-      <pre class="prompt">${esc(PROMPT)}</pre>
-      <button class="btn sec" data-action="copiar-prompt">Copiar prompt</button>
-    </section>`;
+    </div>`;
 }
 
 function mensaje(html, tipo) {
@@ -687,7 +783,7 @@ function mensaje(html, tipo) {
 
 function importarTexto(texto) {
   let data;
-  try { data = JSON.parse(texto); } catch (e) { return mensaje(`El texto no es JSON válido: ${esc(e.message)}`); }
+  try { data = JSON.parse(texto); } catch { return mensaje('El texto no es JSON válido. Revisa que esté completo, con sus llaves, comas y comillas.'); }
   const lista = Array.isArray(data) ? data : [data];
   const errores = lista.flatMap((b, i) => validarBanco(b).map(m => (lista.length > 1 ? `Banco ${i + 1}: ` : '') + m));
   if (errores.length) return mensaje(`<strong>No se importó nada.</strong><ul>${errores.map(m => `<li>${esc(m)}</li>`).join('')}</ul>`);
@@ -704,7 +800,7 @@ function importarTexto(texto) {
   try { LS.set(K.imp, imp); } catch { return mensaje('No hay espacio suficiente en el navegador para guardar este banco.'); }
   _cache = null;
   renderImportar();
-  mensaje(`Listo: ${lista.map(b => `<a href="#/banco/${enc(b.id)}">${esc(b.nombre)}</a> (${b.preguntas.length} preguntas)`).join(', ')}.`, 'ok');
+  mensaje(`Listo: ${lista.map(b => `<a href="#/banco/${enc(b.id)}">${esc(b.nombre)}</a> (${plural(b.preguntas.length, 'pregunta', 'preguntas')})`).join(', ')}.`, 'ok');
 }
 
 /* ---------- Eventos ---------- */
@@ -727,6 +823,7 @@ const acciones = {
     if (s.length) guardarResultado(UI.bancoId, qid, igual(s, q.correctas));
     UI.rev[qid] = true;
     redibujarCard(qid);
+    $app.querySelector(`.card[data-q="${CSS.escape(qid)}"] .feedback`)?.focus({ preventScroll: true });
   },
   reintentar(el, qid) { delete UI.rev[qid]; delete UI.sel[qid]; redibujarCard(qid); },
   marcar(el, qid) { toggleMarca(UI.bancoId, qid); redibujarCard(qid); },
@@ -734,13 +831,30 @@ const acciones = {
   pag(el) {
     UI.pagina = +el.dataset.p;
     dibujarBanco(getBanco(UI.bancoId));
-    $('.filtros')?.nextElementSibling?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#resultados').scrollIntoView({ block: 'start' }); $('#resultados').focus({ preventScroll: true });
+  },
+  estado(el) { UI.f.estado = el.dataset.v; UI.pagina = 1; guardarFiltros(); dibujarBanco(getBanco(UI.bancoId)); },
+  menu() { UI.menu = !UI.menu; dibujarBanco(getBanco(UI.bancoId)); },
+  // Salta a una pregunta; si los filtros la esconden, los quita.
+  ir(el) {
+    const b = getBanco(UI.bancoId), id = el.dataset.id;
+    let l = filtrar(b, UI.f), i = l.findIndex(q => q.id === id);
+    if (i < 0) {
+      UI.f = { ...FILTROS_DEF, orden: UI.f.orden, porPagina: UI.f.porPagina };
+      guardarFiltros();
+      l = filtrar(b, UI.f); i = l.findIndex(q => q.id === id);
+    }
+    UI.pagina = Math.floor(i / (+UI.f.porPagina || l.length)) + 1;
+    UI.menu = false;
+    dibujarBanco(b);
+    const card = $app.querySelector(`.card[data-q="${CSS.escape(id)}"]`);
+    card.scrollIntoView({ block: 'start' }); card.focus({ preventScroll: true });
   },
   barajar() { UI.orden = null; UI.pagina = 1; dibujarBanco(getBanco(UI.bancoId)); },
-  'limpiar-filtros'() { UI.f = { ...FILTROS_DEF }; UI.pagina = 1; guardarFiltros(); dibujarBanco(getBanco(UI.bancoId)); },
-  'limpiar-todo'() {
+  'limpiar-filtros'() { UI.f = { ...FILTROS_DEF, orden: UI.f.orden, porPagina: UI.f.porPagina }; UI.pagina = 1; guardarFiltros(); dibujarBanco(getBanco(UI.bancoId)); },
+  async 'limpiar-todo'() {
     const b = getBanco(UI.bancoId);
-    if (!confirm(`¿Borrar todo tu progreso (respuestas y marcas) de ${b.nombre}? El historial de simulacros se mantiene.`)) return;
+    if (!await preguntar(`¿Borrar tus respuestas y marcas de ${b.codigo || b.nombre}? Los simulacros anteriores se mantienen.`, { si: 'Borrar progreso', peligro: true })) return;
     const p = LS.get(K.prog, {}); delete p[b.id]; LS.set(K.prog, p);
     UI.sel = {}; UI.rev = {};
     dibujarBanco(b);
@@ -766,10 +880,15 @@ const acciones = {
       const r = p[q.id] || {};
       return fuente === 'pendientes' ? !r.estado : fuente === 'falladas' ? r.estado === 'incorrecta' : fuente === 'marcadas' ? r.marcada : true;
     });
-    if (!pool.length) return alert('No hay preguntas que cumplan esos criterios.');
+    if (!pool.length) return avisar('No hay preguntas con esos criterios. Elige más dominios o toma preguntas de todo el banco.');
     LS.set(K.exam, { bancoId: b.id, ids: barajar(pool).slice(0, n).map(q => q.id), resp: {}, marcadas: [], actual: 0, inicio: Date.now(), minutos });
     router();
     window.scrollTo(0, 0);
+  },
+  'ex-atajo'(el) {
+    const n = +el.dataset.n;
+    $('#ex-n').value = n; $('#ex-min').value = minutosPara(getBanco(rutaId()), n);
+    marcarAtajo();
   },
   'ex-opt'(el) {
     const ex = LS.get(K.exam, null); const b = getBanco(ex.bancoId);
@@ -785,29 +904,35 @@ const acciones = {
     ex.marcadas = ex.marcadas.includes(qid) ? ex.marcadas.filter(x => x !== qid) : [...ex.marcadas, qid];
     LS.set(K.exam, ex); dibujarExamen(getBanco(ex.bancoId), ex);
   },
-  'ex-terminar'() {
+  async 'ex-terminar'() {
     const ex = LS.get(K.exam, null);
     const faltan = ex.ids.filter(id => !(ex.resp[id] || []).length).length;
     const marc = ex.marcadas.length;
-    const avisos = [faltan && `${faltan} sin responder`, marc && `${marc} marcadas para revisar`].filter(Boolean).join(' y ');
-    if (!confirm(avisos ? `Tienes ${avisos}. ¿Terminar y calificar de todas formas?` : '¿Terminar y calificar el simulacro?')) return;
+    const avisos = [faltan && `${faltan} sin responder`, marc && `${plural(marc, 'marcada', 'marcadas')} para revisar`].filter(Boolean).join(' y ');
+    if (!await preguntar(avisos ? `Tienes ${avisos}. ¿Terminar de todas formas?` : '¿Terminar y ver tu resultado?', { si: 'Terminar', no: 'Seguir' })) return;
     terminarExamen(false);
   },
-  'ex-abandonar'() {
-    if (!confirm('¿Abandonar el simulacro? No se guardará nada.')) return;
+  async 'ex-abandonar'() {
+    if (!await preguntar('¿Abandonar el simulacro? Se pierden las respuestas de este intento.', { si: 'Abandonar', no: 'Seguir', peligro: true })) return;
     LS.del(K.exam); router();
   },
 
   // Resultado
   'res-filtro'(el) { UI.resSoloMal = el.checked; const [, , id, ts] = location.hash.slice(1).split('/'); renderResultado(decodeURIComponent(id), ts); },
 
+  'res-ir'(el) {
+    const ir = () => document.getElementById(`rev-${el.dataset.n}`);
+    if (!ir()) { UI.resSoloMal = false; const [, , id, ts] = location.hash.slice(1).split('/'); renderResultado(decodeURIComponent(id), ts); }
+    ir()?.scrollIntoView({ block: 'start' }); ir()?.focus({ preventScroll: true });
+  },
+
   // Importar
   importar() { importarTexto($('#imp-txt').value); },
   plantilla() { descargar('plantilla-banco.json', PLANTILLA); },
   'exportar-banco'(el) { const b = LS.get(K.imp, []).find(x => x.id === el.dataset.id); if (b) descargar(`${b.id}.json`, b); },
-  'eliminar-banco'(el) {
+  async 'eliminar-banco'(el) {
     const id = el.dataset.id;
-    if (!confirm('¿Eliminar este banco importado? Tu progreso en sus preguntas se conserva por si lo vuelves a importar.')) return;
+    if (!await preguntar('¿Eliminar este banco? Tu progreso se conserva por si lo vuelves a importar.', { si: 'Eliminar', peligro: true })) return;
     LS.set(K.imp, LS.get(K.imp, []).filter(x => x.id !== id)); _cache = null; renderImportar();
   },
   respaldo() {
@@ -823,10 +948,18 @@ const acciones = {
   },
 };
 
+function marcarAtajo() {
+  document.querySelectorAll('[data-action="ex-atajo"]').forEach(x => {
+    const si = x.dataset.n === $('#ex-n').value;
+    x.classList.toggle('activo', si); x.setAttribute('aria-pressed', si);
+  });
+}
+
 function moverExamen(fn) {
   const ex = LS.get(K.exam, null);
   ex.actual = Math.min(ex.ids.length - 1, Math.max(0, fn(ex)));
   LS.set(K.exam, ex); dibujarExamen(getBanco(ex.bancoId), ex);
+  window.scrollTo(0, 0);
 }
 
 $app.addEventListener('click', e => {
@@ -839,13 +972,12 @@ $app.addEventListener('click', e => {
 let busq = null;
 $app.addEventListener('input', e => {
   const el = e.target;
+  if (el.id === 'ex-n') marcarAtajo();
   if (el.dataset.f !== 'busqueda') return;
   clearTimeout(busq);
   busq = setTimeout(() => {
     UI.f.busqueda = el.value; UI.pagina = 1;
-    dibujarBanco(getBanco(UI.bancoId));
-    const nuevo = $app.querySelector('[data-f="busqueda"]');
-    nuevo.focus(); nuevo.setSelectionRange(nuevo.value.length, nuevo.value.length);
+    if (el.isConnected) dibujarBanco(getBanco(UI.bancoId));
   }, 250);
 });
 
@@ -859,22 +991,23 @@ $app.addEventListener('change', e => {
     guardarFiltros();
     dibujarBanco(getBanco(UI.bancoId));
   } else if (el.id === 'imp-file' && el.files[0]) {
-    el.files[0].text().then(t => { $('#imp-txt').value = t; importarTexto(t); });
+    el.files[0].text().then(t => { el.value = ''; importarTexto(t); });
   } else if (el.id === 'rest-file' && el.files[0]) {
-    el.files[0].text().then(t => {
-      let d; try { d = JSON.parse(t); } catch { return alert('El archivo no es un JSON válido.'); }
-      if (d.app !== 'certprep') return alert('Ese archivo no parece un respaldo de Cloud Quiz.');
-      if (!confirm('Esto reemplazará tu progreso, historial y bancos importados actuales. ¿Continuar?')) return;
+    el.files[0].text().then(async t => {
+      el.value = '';
+      let d; try { d = JSON.parse(t); } catch { return avisar('El archivo no es un JSON válido.'); }
+      if (d.app !== 'certprep') return avisar('Ese archivo no es un respaldo de Cloud Quiz.');
+      if (!await preguntar('El respaldo reemplaza tu progreso, tus simulacros y tus bancos importados actuales. ¿Restaurarlo?', { si: 'Restaurar', peligro: true })) return;
       LS.set(K.prog, d.progreso || {}); LS.set(K.hist, d.historial || []); LS.set(K.imp, d.bancos || []); LS.set(K.filtros, d.filtros || {});
       _cache = null; UI.bancoId = null;
-      alert('Respaldo restaurado.'); location.hash = '#/';
+      location.hash = '#/';
     });
   }
 });
 
 // Atajos de teclado en el simulacro
 document.addEventListener('keydown', e => {
-  if (!location.hash.startsWith('#/examen/') || !LS.get(K.exam, null)) return;
+  if (!location.hash.startsWith('#/examen/') || !LS.get(K.exam, null) || $('#dialogo').open) return;
   if (e.target.matches?.('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toUpperCase();
   let i = -1;
@@ -887,9 +1020,12 @@ document.addEventListener('keydown', e => {
 
 /* ---------- Tema ---------- */
 
-function aplicarTema(t) { document.documentElement.dataset.tema = t; LS.set(K.tema, t); }
+function aplicarTema(t) { document.documentElement.dataset.tema = t; }
 aplicarTema(LS.get(K.tema, matchMedia('(prefers-color-scheme: dark)').matches ? 'oscuro' : 'claro'));
-$('#tema').addEventListener('click', () => aplicarTema(document.documentElement.dataset.tema === 'oscuro' ? 'claro' : 'oscuro'));
+$('#tema').addEventListener('click', () => {
+  const t = document.documentElement.dataset.tema === 'oscuro' ? 'claro' : 'oscuro';
+  aplicarTema(t); LS.set(K.tema, t);
+});
 
 window.addEventListener('hashchange', () => { router(); window.scrollTo(0, 0); });
 router();
