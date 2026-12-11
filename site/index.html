@@ -4,22 +4,35 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cloud Quiz · Mi banco de preguntas</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=dev">
   <link rel="stylesheet" href="styles.css?v=dev">
 </head>
 <body>
   <header class="topbar">
-    <a href="#/" class="logo"><span class="logo-mark">✓</span> Cloud Quiz</a>
-    <nav>
-      <a href="#/">Certificaciones</a>
-      <a href="#/importar">Importar / Respaldo</a>
-    </nav>
-    <button id="tema" class="icon-btn" title="Cambiar tema claro/oscuro">◐</button>
+    <div class="topbar-in">
+      <a href="#/" class="logo">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><rect class="lm-fondo" width="32" height="32" rx="7"/><g class="lm-celdas"><rect x="7" y="7" width="8" height="8" rx="2" opacity=".45"/><rect x="17" y="7" width="8" height="8" rx="2"/><rect x="7" y="17" width="8" height="8" rx="2"/><rect x="17" y="17" width="8" height="8" rx="2" opacity=".45"/></g></svg>
+        Cloud Quiz
+      </a>
+      <nav aria-label="Principal">
+        <a href="#/" class="nav-inicio">Certificaciones</a>
+        <a href="#/importar">Importar<span class="solo-ancho"> y respaldo</span></a>
+      </nav>
+      <button id="tema" class="btn-tema" type="button" aria-label="Cambiar entre tema claro y oscuro" title="Cambiar tema">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/></svg>
+      </button>
+    </div>
   </header>
 
   <main id="app"></main>
 
+  <dialog id="dialogo" aria-labelledby="dialogo-txt">
+    <p id="dialogo-txt"></p>
+    <div class="acciones fin"><button type="button" class="btn sec" id="dialogo-no">Cancelar</button><button type="button" class="btn" id="dialogo-si">Aceptar</button></div>
+  </dialog>
+
   <!-- Bancos de preguntas incluidos. Para agregar uno nuevo: crea bancos/mi-cert.js y añádelo aquí,
-       o impórtalo como JSON desde la página "Importar / Respaldo". -->
+       o impórtalo como JSON desde la página "Importar y respaldo". -->
   <script src="bancos/aws-clf-c02.js?v=dev"></script>
   <script src="bancos/azure-az-900.js?v=dev"></script>
   <script src="app.js?v=dev"></script>

@@ -3,7 +3,7 @@
 Mi banco de preguntas para practicar certificaciones cloud: **https://cloud-quiz.renzoaguilar.dev**
 
 Es una página estática (HTML + CSS + JS, sin dependencias). El progreso se guarda en el
-`localStorage` de cada navegador; desde **Importar / Respaldo** se descarga y restaura.
+`localStorage` de cada navegador; desde **Importar y respaldo** se descarga y restaura.
 
 ## Qué incluye
 
