@@ -1,0 +1,5 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# El workflow de despliegue agrega aqui el digest de la imagen publicada al copiarlo a K3s-Cortex.
+resources:
+  - ../../base

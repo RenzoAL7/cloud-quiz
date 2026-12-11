@@ -1,0 +1,76 @@
+name: Monitor
+
+# Revisa el sitio publico cada 3 horas. Si algo falla abre (o actualiza) un issue, que GitHub
+# notifica por correo; cuando todo vuelve a estar bien, lo cierra.
+on:
+  schedule:
+    - cron: "41 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
+jobs:
+  revisar:
+    name: Sitio
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SITE: https://cloud-quiz.renzoaguilar.dev
+      TITULO: "Monitor: el sitio público tiene un problema"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Revisar
+        id: revision
+        run: |
+          problemas=""
+          falla() { problemas="${problemas}- $1"$'\n'; }
+          codigo() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$1"; }
+
+          [ "$(codigo "$SITE/healthz")" = 200 ] || falla "/healthz no responde 200."
+          portada=$(curl -s --max-time 20 "$SITE/" || true)
+          if ! echo "$portada" | grep -q "<title>Cloud Quiz"; then
+            falla "La portada no responde o no es la de Cloud Quiz."
+          else
+            # Cada CSS y JS que pide la portada responde 200.
+            for asset in $(echo "$portada" | grep -oE '(src|href)="[^"#]+\?v=[^"]+"' | sed -E 's/^(src|href)="//; s/"$//'); do
+              [ "$(codigo "$SITE/$asset")" = 200 ] || falla "$asset no responde 200."
+            done
+          fi
+
+          {
+            echo "problemas<<EOF"
+            printf '%s' "$problemas"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          if [ -n "$problemas" ]; then
+            printf '### Problemas\n%s' "$problemas" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Todo en orden." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Abrir o actualizar el aviso
+        if: steps.revision.outputs.problemas != ''
+        env:
+          PROBLEMAS: ${{ steps.revision.outputs.problemas }}
+        run: |
+          numero=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITULO\" in:title" --json number --jq '.[0].number')
+          cuerpo=$(printf '%s\n\nRevisión: %s/%s/actions/runs/%s' "$PROBLEMAS" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
+          if [ -n "$numero" ]; then
+            gh issue comment "$numero" --repo "$GITHUB_REPOSITORY" --body "$cuerpo"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITULO" --body "$cuerpo"
+          fi
+
+      - name: Cerrar el aviso si ya no hay problemas
+        if: steps.revision.outputs.problemas == ''
+        run: |
+          numero=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITULO\" in:title" --json number --jq '.[0].number')
+          if [ -n "$numero" ]; then
+            gh issue close "$numero" --repo "$GITHUB_REPOSITORY" --comment "Todo volvió a responder bien."
+          fi

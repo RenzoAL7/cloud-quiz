@@ -1,0 +1,162 @@
+name: Despliegue
+
+# Cada push a main que toque la pagina construye la imagen, la prueba, la publica en GHCR y
+# fija su digest en RenzoAL7/K3s-Cortex. Argo CD aplica ese commit al cluster.
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - docker/**
+      - deploy/**
+      - .github/workflows/deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/renzoal7/cloud-quiz
+
+jobs:
+  publish:
+    name: Construir, probar y publicar
+    # La VM del cluster es ARM64: se construye solo esa arquitectura, en un runner ARM nativo.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Validar bancos de preguntas
+        run: node scripts/validar-bancos.mjs
+      - uses: docker/setup-buildx-action@v3
+      - name: Construir
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/site.Dockerfile
+          platforms: linux/arm64
+          build-args: VCS_REF=${{ github.sha }}
+          load: true
+          tags: check:site
+          cache-from: type=gha,scope=site
+          cache-to: type=gha,scope=site,mode=max
+      - name: Probar
+        run: |
+          docker run -d --name site-check --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
+            --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:8088:8080 check:site
+          for attempt in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8088/healthz && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8088/ | grep -q "<title>Cloud Quiz"
+          # Las URLs de CSS y JS llevan la version del commit, y todas existen.
+          v="${GITHUB_SHA:0:12}"
+          curl -fsS http://127.0.0.1:8088/ | grep -q "app.js?v=$v"
+          ! curl -fsS http://127.0.0.1:8088/ | grep -q "?v=dev"
+          assets=$(curl -fsS http://127.0.0.1:8088/ | grep -oE '(src|href)="[^"#]+\?v=[^"]+"' | sed -E 's/^(src|href)="//; s/"$//')
+          test -n "$assets"
+          for asset in $assets; do
+            curl -fsS -o /dev/null "http://127.0.0.1:8088/$asset"
+          done
+          # Todo se revalida siempre y lleva la politica de seguridad.
+          curl -fsSI http://127.0.0.1:8088/ | tr -d '\r' | grep -qi '^cache-control: no-cache$'
+          curl -fsSI http://127.0.0.1:8088/app.js | tr -d '\r' | grep -qi '^cache-control: no-cache$'
+          curl -fsSI http://127.0.0.1:8088/ | grep -qi "^content-security-policy:.*default-src 'none'"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8088/no-existe)" = 404
+          docker rm -f site-check
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publicar
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/site.Dockerfile
+          platforms: linux/arm64
+          build-args: VCS_REF=${{ github.sha }}
+          # Reusa las capas de "Construir": publica la misma imagen que se probo.
+          cache-from: type=gha,scope=site
+          push: true
+          tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
+          provenance: true
+      - name: Registrar digest inmutable
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          printf 'Imagen: `%s@%s`\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Promover en K3s-Cortex
+    needs: publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      APP_DIR: apps/cloud-quiz
+      APPLICATION: clusters/rnz-prod/cloud-quiz-application.yaml
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clonar la infraestructura
+        uses: actions/checkout@v4
+        with:
+          repository: RenzoAL7/K3s-Cortex
+          token: ${{ secrets.CORTEX_REPO_TOKEN }}
+          path: cortex
+      - name: Copiar los manifiestos y fijar el digest
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Digest invalido: $DIGEST"; exit 1; }
+          # Se niega a tocar Cortex si la aplicacion de Argo CD no es la de este proyecto.
+          grep -q "path: $APP_DIR/overlays/prod" "cortex/$APPLICATION" \
+            || { echo "::error::Falta $APPLICATION en K3s-Cortex o no apunta a $APP_DIR"; exit 1; }
+          # La base se reemplaza entera para que un manifiesto borrado aqui tambien desaparezca alla.
+          rm -rf "cortex/$APP_DIR"
+          mkdir -p "cortex/$APP_DIR/overlays/prod"
+          cp -R deploy/k3s/base "cortex/$APP_DIR/base"
+          {
+            echo "# Generado por .github/workflows/deploy.yml de RenzoAL7/cloud-quiz. No editar a mano."
+            cat deploy/k3s/overlays/prod/kustomization.yaml
+            echo "images:"
+            echo "  - name: $IMAGE"
+            echo "    digest: $DIGEST"
+          } > "cortex/$APP_DIR/overlays/prod/kustomization.yaml"
+          git -C cortex diff --check
+      - name: Renderizar sin contactar el cluster
+        run: |
+          kubectl kustomize "cortex/$APP_DIR/overlays/prod" | grep -q "image: $IMAGE@$DIGEST"
+      - name: Publicar en K3s-Cortex
+        # Promocion automatica: el commit va directo a main y Argo CD lo aplica al recibir
+        # el webhook de GitHub. Para revertir, revierte este commit en K3s-Cortex.
+        working-directory: cortex
+        run: |
+          git add -A "$APP_DIR"
+          if git diff --cached --quiet; then
+            echo "El digest ya estaba desplegado."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf 'chore(cloud-quiz): promote %s\n\nOrigen: https://github.com/RenzoAL7/cloud-quiz/commit/%s\nWorkflow: https://github.com/RenzoAL7/cloud-quiz/actions/runs/%s\nImagen: %s@%s\n' \
+            "$GITHUB_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$IMAGE" "$DIGEST" > "$RUNNER_TEMP/mensaje.txt"
+          git commit -q -F "$RUNNER_TEMP/mensaje.txt"
+          for attempt in 1 2 3; do
+            git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0
+            sleep 5
+          done
+          echo "::error::No se pudo publicar en K3s-Cortex"
+          exit 1

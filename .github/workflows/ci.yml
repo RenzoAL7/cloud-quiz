@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Calidad
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Sintaxis de JavaScript
+        run: for f in site/*.js site/bancos/*.js scripts/*.mjs; do node --check "$f"; done
+      - name: Bancos de preguntas
+        run: node scripts/validar-bancos.mjs
+      - name: Renderizar manifiestos
+        run: kubectl kustomize deploy/k3s/overlays/prod > /dev/null

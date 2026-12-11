@@ -1,0 +1,7 @@
+# Contexto de la imagen: solo la pagina y la configuracion de Nginx.
+.git
+.github
+.claude
+deploy
+scripts
+*.local

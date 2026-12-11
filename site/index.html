@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cloud Quiz · Mi banco de preguntas</title>
+  <link rel="stylesheet" href="styles.css?v=dev">
+</head>
+<body>
+  <header class="topbar">
+    <a href="#/" class="logo"><span class="logo-mark">✓</span> Cloud Quiz</a>
+    <nav>
+      <a href="#/">Certificaciones</a>
+      <a href="#/importar">Importar / Respaldo</a>
+    </nav>
+    <button id="tema" class="icon-btn" title="Cambiar tema claro/oscuro">◐</button>
+  </header>
+
+  <main id="app"></main>
+
+  <!-- Bancos de preguntas incluidos. Para agregar uno nuevo: crea bancos/mi-cert.js y añádelo aquí,
+       o impórtalo como JSON desde la página "Importar / Respaldo". -->
+  <script src="bancos/aws-clf-c02.js?v=dev"></script>
+  <script src="bancos/azure-az-900.js?v=dev"></script>
+  <script src="app.js?v=dev"></script>
+</body>
+</html>
