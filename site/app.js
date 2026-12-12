@@ -12,6 +12,8 @@ const K = {
   exam: 'certprep:examen',
   tema: 'certprep:tema',
   filtros: 'certprep:filtros',
+  edi: 'certprep:edicion',
+  dev: 'certprep:dev',
 };
 
 const LS = {
@@ -56,21 +58,40 @@ function normalizar(b) {
   };
 }
 
+// Lo que oculta o quita el modo desarrollador: { bancos: {id: estado}, preguntas: {id: {qid: estado}} },
+// con estado 'oculto' o 'quitado'. Lo que se agrega o edita va con los bancos importados.
+const edicion = () => ({ bancos: {}, preguntas: {}, ...LS.get(K.edi, {}) });
+function ponerEstado(bid, qid, estado) {
+  const e = edicion();
+  const m = qid === null ? e.bancos : (e.preguntas[bid] ??= {});
+  const k = qid === null ? bid : qid;
+  if (estado) m[k] = estado; else delete m[k];
+  LS.set(K.edi, e);
+  _cache = null;
+}
+
+// Todos los bancos, con `estado` en los bancos y preguntas ocultos o quitados.
 let _cache = null;
-function bancos() {
+function todosLosBancos() {
   if (_cache) return _cache;
   const m = new Map();
-  for (const b of (window.BANCOS || [])) m.set(String(b.id), { ...b, origen: 'incluido' });
+  for (const b of (window.BANCOS || [])) m.set(String(b.id), b);
   for (const b of LS.get(K.imp, [])) {
     const prev = m.get(String(b.id));
     if (prev) {
       const qs = new Map(prev.preguntas.map(q => [String(q.id), q]));
       b.preguntas.forEach(q => qs.set(String(q.id), q));
-      m.set(String(b.id), { ...prev, ...b, preguntas: [...qs.values()], origen: 'combinado' });
-    } else m.set(String(b.id), { ...b, origen: 'importado' });
+      m.set(String(b.id), { ...prev, ...b, preguntas: [...qs.values()] });
+    } else m.set(String(b.id), b);
   }
-  return (_cache = [...m.values()].map(normalizar));
+  const e = edicion();
+  return (_cache = [...m.values()].map(normalizar).map(b => ({
+    ...b, estado: e.bancos[b.id],
+    preguntas: b.preguntas.map(q => ({ ...q, estado: e.preguntas[b.id]?.[q.id] })),
+  })));
 }
+// Los que se ven para practicar.
+const bancos = () => todosLosBancos().filter(b => !b.estado).map(b => ({ ...b, preguntas: b.preguntas.filter(q => !q.estado) }));
 const getBanco = id => bancos().find(b => b.id === id);
 
 /* ---------- Progreso ---------- */
@@ -120,13 +141,15 @@ function rutaId() { return decodeURIComponent(location.hash.slice(1).split('/')[
 function router() {
   clearInterval(timer); timer = null;
   document.body.classList.remove('en-examen');
-  if ($('#dialogo').open) $('#dialogo').close('');
+  if ($('#dialogo').open) $('#dialogo').close();
   const [, vista = '', id, extra] = location.hash.slice(1).split('/');
-  const vistas = { '': renderInicio, banco: renderBanco, examen: renderExamen, resultado: renderResultado, stats: renderStats, importar: renderImportar };
+  const vistas = { '': renderInicio, banco: renderBanco, examen: renderExamen, resultado: renderResultado, stats: renderStats, importar: renderImportar,
+    dev: renderDev, 'dev-examen': renderDevExamen, 'dev-pregunta': renderDevPregunta };
   (vistas[vista] || renderInicio)(id ? decodeURIComponent(id) : undefined, extra);
+  $('.nav-dev').hidden = !esDev();
   document.querySelectorAll('.topbar nav a').forEach(a => {
-    const h = a.getAttribute('href');
-    a.classList.toggle('activo', h === '#/importar' ? vista === 'importar' : vista !== 'importar');
+    const seccion = vista === 'importar' ? '#/importar' : vista.startsWith('dev') ? '#/dev' : '#/';
+    a.classList.toggle('activo', a.getAttribute('href') === seccion);
   });
 }
 
@@ -157,11 +180,10 @@ function preguntar(texto, { si = 'Aceptar', no = 'Cancelar', peligro = false } =
   $('#dialogo-txt').textContent = texto;
   bSi.textContent = si; bNo.textContent = no || ''; bNo.hidden = !no;
   bSi.classList.toggle('peligro', peligro);
-  d.returnValue = '';
   return new Promise(res => {
-    bSi.onclick = () => d.close('si');
-    bNo.onclick = () => d.close('');
-    d.onclose = () => res(d.returnValue === 'si');
+    bSi.onclick = () => { d.close(); res(true); };
+    bNo.onclick = () => { d.close(); res(false); };
+    d.onclose = () => { if (!d.open) res(false); }; // con Escape o al cambiar de página
     d.showModal();
   });
 }
@@ -183,6 +205,20 @@ const estadosDe = b => { const p = progreso(b.id); return b.preguntas.map(q => p
 
 /* ---------- Inicio ---------- */
 
+const enlaceAgregar = b => esDev()
+  ? `<a class="btn sec" href="#/dev-pregunta/${enc(b.id)}">Agregar pregunta</a>`
+  : '<a class="btn sec" href="#/importar">Importar preguntas</a>';
+const adminHtml = b => esDev() ? `<a class="admin" href="#/dev/${enc(b.id)}">Administrar</a>` : '';
+
+function sinPreguntas(b) {
+  $app.innerHTML = `
+    <div class="cab"><a class="volver" href="#/">← Certificaciones</a>
+      <h1>${b.codigo ? `${esc(b.codigo)} <span>${esc(b.nombre)}</span>` : esc(b.nombre)}</h1></div>
+    <section class="panel vacio"><h2>Aún sin preguntas</h2>
+      <p class="sub">Cuando tenga preguntas podrás practicar y hacer simulacros.</p>
+      <div class="acciones centro">${enlaceAgregar(b)}${adminHtml(b)}</div></section>`;
+}
+
 function renderInicio() {
   const hist = LS.get(K.hist, []);
   const ex = LS.get(K.exam, null);
@@ -194,17 +230,19 @@ function renderInicio() {
     <div class="certs">
       ${bancos().map(b => {
         const s = stats(b);
+        const n = b.preguntas.length;
         const ult = hist.filter(h => h.bancoId === b.id).pop();
         return `<article class="cert">
           <header><h2><a href="#/banco/${enc(b.id)}">${esc(b.codigo || b.nombre)}</a></h2><span class="sub">${esc(b.proveedor)}</span></header>
           <p class="cert-nombre">${esc(b.nombre)}</p>
-          ${hoja(estadosDe(b))}
+          ${!n ? `<p class="cert-vacia">Aún sin preguntas</p>
+          <div class="acciones">${enlaceAgregar(b)}${adminHtml(b)}</div>` : `${hoja(estadosDe(b))}
           <dl class="datos">
             <div><dt>Respondidas</dt><dd>${s.rev}<small> de ${s.total}</small></dd></div>
             <div><dt>Acierto</dt><dd>${s.rev ? s.pct + '%' : '–'}</dd></div>
             <div><dt>Último simulacro</dt><dd class="${ult ? (ult.aprobado ? 'c-ok' : 'c-bad') : ''}">${ult ? ult.pct + '%' : '–'}</dd></div>
           </dl>
-          <div class="acciones"><a class="btn" href="#/banco/${enc(b.id)}">${s.rev ? 'Continuar' : 'Practicar'}</a><a class="btn sec" href="#/examen/${enc(b.id)}">Simulacro</a></div>
+          <div class="acciones"><a class="btn" href="#/banco/${enc(b.id)}">${s.rev ? 'Continuar' : 'Practicar'}</a><a class="btn sec" href="#/examen/${enc(b.id)}">Simulacro</a>${adminHtml(b)}</div>`}
         </article>`;
       }).join('')}
       <a class="cert-nueva" href="#/importar"><strong>Agregar certificación</strong><span class="sub">Importa un banco de preguntas en JSON</span></a>
@@ -239,6 +277,7 @@ let UI = { bancoId: null, f: null, pagina: 1, orden: null, sel: {}, rev: {} };
 function renderBanco(id) {
   const b = getBanco(id);
   if (!b) return noEncontrado();
+  if (!b.preguntas.length) return sinPreguntas(b);
   if (UI.bancoId !== id) {
     UI = { bancoId: id, f: { ...FILTROS_DEF, ...(LS.get(K.filtros, {})[id] || {}) }, pagina: 1, orden: null, sel: {}, rev: {} };
   }
@@ -391,6 +430,9 @@ function tarjeta(b, q, num) {
             : sel.length ? '<button class="btn" data-action="revelar">Comprobar</button>'
             : '<button class="btn sec" data-action="revelar">Ver respuesta</button>'}
       ${r.estado ? '<button class="btn link" data-action="limpiar-q">Olvidar mi respuesta</button>' : ''}
+      ${esDev() ? `<span class="dev-acc"><a href="#/dev-pregunta/${enc(b.id)}/${enc(q.id)}">Editar</a>
+        <button class="btn link" data-action="dev-alternar">Ocultar</button>
+        <button class="btn link peligro" data-action="dev-quitar">Quitar</button></span>` : ''}
     </div>
   </article>`;
 }
@@ -420,6 +462,7 @@ const minutosPara = (b, n) => Math.max(1, Math.round((b.examen.minutos * n) / b.
 function renderExamen(id) {
   const b = getBanco(id);
   if (!b) return noEncontrado();
+  if (!b.preguntas.length) return sinPreguntas(b);
   const ex = LS.get(K.exam, null);
   if (ex && ex.bancoId === id) {
     ex.ids = ex.ids.filter(qid => b.preguntas.some(q => q.id === qid));
@@ -533,6 +576,7 @@ function terminarExamen(auto) {
   const ex = LS.get(K.exam, null);
   if (!ex) return;
   const b = getBanco(ex.bancoId);
+  ex.ids = ex.ids.filter(id => b.preguntas.some(q => q.id === id));
   const porDom = {};
   let ok = 0;
   const detalle = ex.ids.map(id => {
@@ -616,6 +660,7 @@ function renderResultado(id, ts) {
 function renderStats(id) {
   const b = getBanco(id);
   if (!b) return noEncontrado();
+  if (!b.preguntas.length) return sinPreguntas(b);
   const hist = LS.get(K.hist, []).filter(h => h.bancoId === id);
   const s = stats(b);
   const falladas = s.rev - s.ok;
@@ -702,7 +747,7 @@ function validarBanco(b) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return ['El banco debe ser un objeto JSON.'];
   if (!b.id) e.push('Falta "id".');
   if (!b.nombre) e.push('Falta "nombre".');
-  if (!Array.isArray(b.preguntas) || !b.preguntas.length) e.push('"preguntas" debe ser una lista con al menos una pregunta.');
+  if (!Array.isArray(b.preguntas)) e.push('"preguntas" debe ser una lista.');
   else b.preguntas.forEach((q, i) => {
     const n = `Pregunta ${i + 1}`;
     if (!q || typeof q !== 'object') return e.push(`${n}: no es un objeto.`);
@@ -761,7 +806,7 @@ function renderImportar() {
         <button class="btn sec" data-action="copiar-prompt">Copiar prompt</button>
       </details>
     </section>
-    ${imp.length ? `<section class="panel"><h2>Bancos importados</h2>
+    ${imp.length ? `<section class="panel"><h2>Bancos importados o editados</h2>
       <ul class="lista-imp">${imp.map(b => `<li>
         <div><strong>${esc(b.nombre)}</strong><span class="sub">${plural(b.preguntas.length, 'pregunta', 'preguntas')}</span></div>
         <div class="acciones"><button class="btn sec chico" data-action="exportar-banco" data-id="${esc(b.id)}">Descargar</button>
@@ -798,14 +843,290 @@ function importarTexto(texto) {
     } else imp.push(b);
   }
   try { LS.set(K.imp, imp); } catch { return mensaje('No hay espacio suficiente en el navegador para guardar este banco.'); }
+  // Importar de nuevo algo oculto o quitado lo vuelve a mostrar.
+  const e = edicion();
+  for (const b of lista) {
+    delete e.bancos[String(b.id)];
+    b.preguntas.forEach(q => { if (e.preguntas[String(b.id)]) delete e.preguntas[String(b.id)][String(q.id)]; });
+  }
+  LS.set(K.edi, e);
   _cache = null;
   renderImportar();
   mensaje(`Listo: ${lista.map(b => `<a href="#/banco/${enc(b.id)}">${esc(b.nombre)}</a> (${plural(b.preguntas.length, 'pregunta', 'preguntas')})`).join(', ')}.`, 'ok');
 }
 
+/* ---------- Modo desarrollador ----------
+   Se entra por #/dev, que no está enlazado en la página. No es un control de acceso: todo lo que
+   se edita queda en el navegador de quien lo edita y no cambia la página para nadie más. */
+
+const DEV = { busca: '', anterior: '', irA: null };
+const esDev = () => LS.get(K.dev, false) === true;
+const enDev = id => todosLosBancos().find(b => b.id === id && b.estado !== 'quitado');
+const vivas = b => b.preguntas.filter(q => q.estado !== 'quitado');
+const incluido = (bid, qid) => {
+  const b = (window.BANCOS || []).find(x => String(x.id) === bid);
+  return !!b && (qid === undefined || b.preguntas.some(q => String(q.id) === qid));
+};
+
+// Cambia la copia del banco guardada en este navegador; la crea si solo existe el incluido.
+function editarBanco(b, cambio) {
+  const imp = LS.get(K.imp, []);
+  let x = imp.find(i => i.id === b.id);
+  if (!x) imp.push(x = { id: b.id, nombre: b.nombre, preguntas: [] });
+  cambio(x);
+  // Un banco incluido al que ya no le queda ningún cambio no necesita copia.
+  if (incluido(b.id) && !x.preguntas.length && Object.keys(x).length === 3) imp.splice(imp.indexOf(x), 1);
+  try { LS.set(K.imp, imp); } catch { avisar('No hay espacio suficiente en el navegador para guardar este cambio.'); return false; }
+  _cache = null;
+  return true;
+}
+
+function cuenta(b) {
+  const v = vivas(b), o = v.filter(q => q.estado).length;
+  return (v.length ? plural(v.length, 'pregunta', 'preguntas') : 'Sin preguntas') + (o ? `, ${plural(o, 'oculta', 'ocultas')}` : '');
+}
+
+function renderDev(id) {
+  if (!esDev()) {
+    $app.innerHTML = `<section class="panel vacio"><h2>Modo desarrollador</h2>
+      <p class="sub">Agrega, edita, oculta o quita preguntas y exámenes. Los cambios se guardan solo en este navegador.</p>
+      <button class="btn" data-action="dev-activar">Activar</button></section>`;
+    return;
+  }
+  if (id) return renderDevBanco(id);
+  const todos = todosLosBancos();
+  const lista = todos.filter(b => b.estado !== 'quitado'), quitados = todos.filter(b => b.estado === 'quitado');
+  conFoco(() => $app, () => {
+    $app.innerHTML = `
+    <div class="cab"><h1>Modo desarrollador</h1>
+      <p class="sub">Los cambios se guardan solo en este navegador. Para llevarlos a otro, usa el respaldo en <a href="#/importar">Importar y respaldo</a>.</p></div>
+    <div class="acciones arriba"><a class="btn" href="#/dev-examen">Agregar examen</a><button class="btn sec" data-action="dev-salir">Salir del modo desarrollador</button></div>
+    <section class="panel"><h2>Exámenes</h2>
+      <ul class="lista-imp">${lista.map(b => `<li class="${b.estado ? 'oculta' : ''}">
+        <div><a href="#/dev/${enc(b.id)}"><strong>${esc(b.codigo || b.nombre)}</strong></a>${b.estado ? ' <span class="etq">Oculto</span>' : ''}
+          <span class="sub">${b.codigo ? `${esc(b.nombre)}. ` : ''}${cuenta(b)}</span></div>
+        <div class="acciones"><a class="btn sec chico" href="#/dev/${enc(b.id)}">Administrar</a>
+          <button class="btn link" data-action="dev-alternar-banco" data-id="${esc(b.id)}">${b.estado ? 'Mostrar' : 'Ocultar'}</button>
+          <button class="btn link peligro" data-action="dev-quitar-banco" data-id="${esc(b.id)}">Quitar</button></div>
+      </li>`).join('')}</ul></section>
+    ${quitados.length ? `<section class="panel"><h2>Exámenes quitados</h2>
+      <ul class="lista-imp">${quitados.map(b => `<li><div><strong>${esc(b.codigo || b.nombre)}</strong><span class="sub">${esc(b.nombre)}</span></div>
+        <button class="btn sec chico" data-action="dev-restaurar-banco" data-id="${esc(b.id)}">Restaurar</button></li>`).join('')}</ul></section>` : ''}`;
+  });
+}
+
+function renderDevBanco(id) {
+  const b = enDev(id);
+  if (!b) return noEncontrado();
+  const v = vivas(b), quitadas = b.preguntas.length - v.length;
+  conFoco(() => $app, () => {
+    $app.innerHTML = `
+    <div class="cab"><a class="volver" href="#/dev">← Modo desarrollador</a>
+      <h1>${b.codigo ? `${esc(b.codigo)} <span>${esc(b.nombre)}</span>` : esc(b.nombre)}</h1>
+      <p class="sub">${cuenta(b)}${b.estado ? '. Este examen está oculto.' : ''}</p></div>
+    <div class="acciones arriba">
+      <a class="btn" href="#/dev-pregunta/${enc(id)}">Agregar pregunta</a>
+      <a class="btn sec" href="#/dev-examen/${enc(id)}">Editar datos del examen</a>
+      <button class="btn sec" data-action="dev-descargar" data-id="${esc(id)}">Descargar JSON</button>
+      <button class="btn link" data-action="dev-alternar-banco" data-id="${esc(id)}">${b.estado ? 'Mostrar examen' : 'Ocultar examen'}</button>
+      <button class="btn link peligro" data-action="dev-quitar-banco" data-id="${esc(id)}">Quitar examen</button>
+    </div>
+    <section class="panel"><h2>Preguntas</h2>
+      ${v.length ? `<input type="search" data-f="dev-busca" value="${esc(DEV.busca)}" placeholder="Buscar en las preguntas" aria-label="Buscar en las preguntas">
+      <p class="sub" id="dev-nada" hidden>Ninguna pregunta coincide.</p>
+      <ul class="lista-imp filas">${v.map((q, i) => `<li data-q="${esc(q.id)}" class="${q.estado ? 'oculta' : ''}">
+        <div><p class="fila-txt"><strong>${i + 1}.</strong> ${esc(q.pregunta)}</p>
+          <span class="sub">${esc(q.dominio)}${q.estado ? ' <span class="etq">Oculta</span>' : ''}</span></div>
+        <div class="acciones"><a class="btn sec chico" href="#/dev-pregunta/${enc(id)}/${enc(q.id)}">Editar</a>
+          <button class="btn link" data-action="dev-alternar" data-id="${esc(q.id)}">${q.estado ? 'Mostrar' : 'Ocultar'}</button>
+          <button class="btn link peligro" data-action="dev-quitar" data-id="${esc(q.id)}">Quitar</button></div>
+      </li>`).join('')}</ul>` : '<p class="sub">Agrega la primera aquí, o varias a la vez desde <a href="#/importar">Importar</a>.</p>'}
+      ${quitadas ? `<div class="acciones"><button class="btn sec chico" data-action="dev-restaurar">Restaurar ${plural(quitadas, 'pregunta quitada', 'preguntas quitadas')}</button></div>` : ''}
+    </section>`;
+  });
+  filtrarFilas();
+}
+
+function filtrarFilas() {
+  const t = DEV.busca.trim().toLowerCase();
+  const filas = [...$app.querySelectorAll('.filas li')];
+  filas.forEach(f => { f.hidden = !!t && !f.querySelector('.fila-txt').textContent.toLowerCase().includes(t); });
+  if ($('#dev-nada')) $('#dev-nada').hidden = filas.some(f => !f.hidden);
+}
+
+function renderDevExamen(id) {
+  if (!esDev()) return renderDev();
+  const b = id ? enDev(id) : { nombre: '', codigo: '', proveedor: '', examen: { preguntas: 65, minutos: 90, aprobado: 70 }, dominios: [] };
+  if (!b) return noEncontrado();
+  const volver = id ? `#/dev/${enc(id)}` : '#/dev';
+  $app.innerHTML = `
+    <div class="cab"><a class="volver" href="${volver}">← Volver</a><h1>${id ? `Editar ${esc(b.codigo || b.nombre)}` : 'Agregar examen'}</h1></div>
+    <section class="panel angosto form">
+      <label>Nombre<input type="text" id="de-nombre" value="${esc(b.nombre)}" autocomplete="off"></label>
+      <div class="campos en-fila">
+        <label>Código<input type="text" id="de-codigo" value="${esc(b.codigo)}" placeholder="SAA-C03" autocomplete="off"></label>
+        <label>Proveedor<input type="text" id="de-prov" value="${esc(b.proveedor)}" placeholder="AWS" autocomplete="off"></label>
+      </div>
+      <div class="campos en-fila">
+        <label>Preguntas<input type="number" id="de-n" min="1" value="${+b.examen.preguntas}"></label>
+        <label>Minutos<input type="number" id="de-min" min="1" value="${+b.examen.minutos}"></label>
+        <label>% para aprobar<input type="number" id="de-apr" min="1" max="100" value="${+b.examen.aprobado}"></label>
+      </div>
+      <label>Dominios, uno por línea<textarea id="de-dom" class="prosa" rows="5">${esc(b.dominios.join('\n'))}</textarea></label>
+      ${id ? '<p class="sub">Un dominio que todavía tiene preguntas sigue apareciendo aunque lo borres de aquí.</p>' : ''}
+      <div id="imp-msg" role="alert"></div>
+      <div class="acciones"><button class="btn" data-action="dev-guardar-examen">Guardar</button><a class="btn sec" href="${volver}">Cancelar</a></div>
+    </section>`;
+}
+
+const filaOpcion = (texto, ok) => `<div class="op-fila">
+  <label class="chk" title="Marcar como correcta"><input type="checkbox" class="op-ok" ${ok ? 'checked' : ''}><span class="op-letra"></span></label>
+  <textarea class="op-txt prosa" rows="1">${esc(texto)}</textarea>
+  <button class="btn link peligro" data-action="dev-op-quitar">Quitar</button></div>`;
+
+function letrasOpciones() {
+  const filas = [...$app.querySelectorAll('.op-fila')];
+  filas.forEach((f, i) => {
+    f.querySelector('.op-letra').textContent = LETRAS[i];
+    f.querySelector('.op-ok').setAttribute('aria-label', `La opción ${LETRAS[i]} es correcta`);
+    f.querySelector('.op-txt').setAttribute('aria-label', `Texto de la opción ${LETRAS[i]}`);
+    f.querySelector('button').disabled = filas.length <= 2;
+  });
+  $('[data-action="dev-op-mas"]').disabled = filas.length >= LETRAS.length;
+}
+
+function renderDevPregunta(id, qidEnc) {
+  if (!esDev()) return renderDev();
+  const b = enDev(id), qid = qidEnc && decodeURIComponent(qidEnc);
+  const q = qid ? b && vivas(b).find(x => x.id === qid)
+    : { pregunta: '', dominio: DEV.dominio || '', dificultad: 'intermedio', opciones: ['', '', '', ''], correctas: [], explicacion: '' };
+  if (!b || !q) return noEncontrado();
+  DEV.volver = /^#\/(banco|dev)\//.test(DEV.anterior) ? DEV.anterior : `#/dev/${enc(id)}`;
+  $app.innerHTML = `
+    <div class="cab"><a class="volver" href="${esc(DEV.volver)}">← Volver</a><h1>${qid ? 'Editar pregunta' : 'Agregar pregunta'} <span>${esc(b.codigo || b.nombre)}</span></h1></div>
+    <section class="panel angosto form">
+      <label>Pregunta<textarea id="dp-txt" class="prosa" rows="4">${esc(q.pregunta)}</textarea></label>
+      <fieldset class="doms"><legend>Opciones. Marca la correcta, o varias si es de selección múltiple.</legend>
+        <div id="dp-ops">${q.opciones.map((o, i) => filaOpcion(o, q.correctas.includes(i))).join('')}</div>
+        <button class="btn sec chico" data-action="dev-op-mas">Agregar opción</button>
+      </fieldset>
+      <label>Explicación<textarea id="dp-exp" class="prosa" rows="5">${esc(q.explicacion)}</textarea></label>
+      <div class="campos en-fila">
+        <label>Dominio<input type="text" id="dp-dom" list="dp-doms" value="${esc(q.dominio)}" placeholder="General" autocomplete="off"></label>
+        <datalist id="dp-doms">${b.dominios.map(d => `<option value="${esc(d)}"></option>`).join('')}</datalist>
+        <label>Dificultad<select id="dp-dif">${Object.entries(DIF).map(([k, l]) => `<option value="${k}" ${k === q.dificultad ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      </div>
+      <div id="imp-msg" role="alert"></div>
+      <div class="acciones"><button class="btn" data-action="dev-guardar">Guardar</button>
+        ${qid ? '' : '<button class="btn sec" data-action="dev-guardar" data-otra="1">Guardar y agregar otra</button>'}
+        <a class="btn sec" href="${esc(DEV.volver)}">Cancelar</a></div>
+    </section>`;
+  letrasOpciones();
+}
+
+const errorForm = t => { mensaje(esc(t)); $('#imp-msg').scrollIntoView({ block: 'nearest' }); };
+
+const accionesDev = {
+  'dev-activar'() { LS.set(K.dev, true); router(); },
+  'dev-salir'() { LS.del(K.dev); location.hash = '#/'; },
+
+  // Exámenes
+  'dev-alternar-banco'(el) {
+    const id = el.dataset.id;
+    ponerEstado(id, null, enDev(id).estado ? null : 'oculto'); router();
+  },
+  async 'dev-quitar-banco'(el) {
+    const id = el.dataset.id, b = enDev(id), propio = !incluido(id), n = vivas(b).length;
+    const que = `${b.codigo || b.nombre}${n ? ` y sus ${plural(n, 'pregunta', 'preguntas')}` : ''}`;
+    if (!await preguntar(propio ? `¿Quitar ${que}? Se borra de este navegador y no se puede deshacer.`
+      : `¿Quitar ${que}? Podrás restaurarlo desde el modo desarrollador.`, { si: 'Quitar', peligro: true })) return;
+    if (propio) {
+      LS.set(K.imp, LS.get(K.imp, []).filter(x => x.id !== id));
+      const e = edicion(); delete e.bancos[id]; delete e.preguntas[id]; LS.set(K.edi, e); _cache = null;
+    } else ponerEstado(id, null, 'quitado');
+    if (location.hash === '#/dev') router(); else location.hash = '#/dev';
+  },
+  'dev-restaurar-banco'(el) { ponerEstado(el.dataset.id, null, null); router(); },
+  'dev-descargar'(el) {
+    const { estado, ...b } = enDev(el.dataset.id);
+    descargar(`${b.id}.json`, { ...b, preguntas: vivas(b).map(({ estado, ...q }) => q) });
+  },
+  'dev-guardar-examen'() {
+    const id = location.hash.split('/')[2] && rutaId();
+    const v = s => $(s).value.trim(), num = s => parseInt($(s).value, 10);
+    const nombre = v('#de-nombre'), codigo = v('#de-codigo');
+    const examen = { preguntas: num('#de-n'), minutos: num('#de-min'), aprobado: num('#de-apr') };
+    if (!nombre) return errorForm('Escribe el nombre del examen.');
+    if (!(examen.preguntas > 0 && examen.minutos > 0 && examen.aprobado > 0 && examen.aprobado <= 100))
+      return errorForm('Preguntas y minutos deben ser mayores que 0, y el porcentaje, entre 1 y 100.');
+    const datos = { nombre, codigo, proveedor: v('#de-prov'), examen, dominios: [...new Set(v('#de-dom').split('\n').map(x => x.trim()).filter(Boolean))] };
+    let nuevo = id;
+    if (!id) {
+      const base = `${datos.proveedor} ${codigo || nombre}`.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'examen';
+      nuevo = base;
+      for (let i = 2; todosLosBancos().some(b => b.id === nuevo); i++) nuevo = `${base}-${i}`;
+    }
+    if (editarBanco({ id: nuevo, nombre }, x => Object.assign(x, datos))) location.hash = `#/dev/${enc(nuevo)}`;
+  },
+
+  // Preguntas
+  'dev-alternar'(el, qid) {
+    const id = rutaId();
+    ponerEstado(id, qid, enDev(id).preguntas.find(q => q.id === qid).estado ? null : 'oculto'); router();
+  },
+  async 'dev-quitar'(el, qid) {
+    const id = rutaId(), b = enDev(id), deBase = incluido(id, qid);
+    if (!await preguntar(deBase ? '¿Quitar esta pregunta? Podrás restaurarla desde el modo desarrollador.'
+      : '¿Quitar esta pregunta? Se borra de este navegador y no se puede deshacer.', { si: 'Quitar', peligro: true })) return;
+    if (LS.get(K.imp, []).some(x => x.id === id) && !editarBanco(b, x => { x.preguntas = x.preguntas.filter(q => q.id !== qid); })) return;
+    ponerEstado(id, qid, deBase ? 'quitado' : null);
+    router();
+  },
+  'dev-restaurar'() {
+    const id = rutaId(), e = edicion();
+    for (const [k, v] of Object.entries(e.preguntas[id] || {})) if (v === 'quitado') delete e.preguntas[id][k];
+    LS.set(K.edi, e); _cache = null; router();
+  },
+  'dev-op-mas'() {
+    $('#dp-ops').insertAdjacentHTML('beforeend', filaOpcion('', false)); letrasOpciones();
+    $('#dp-ops').lastElementChild.querySelector('.op-txt').focus();
+  },
+  'dev-op-quitar'(el) { el.closest('.op-fila').remove(); letrasOpciones(); },
+  'dev-guardar'(el) {
+    const [, , , qidEnc] = location.hash.split('/');
+    const id = rutaId(), b = enDev(id);
+    const ops = [...$app.querySelectorAll('.op-fila')].map(f => ({ t: f.querySelector('.op-txt').value.trim(), ok: f.querySelector('.op-ok').checked }));
+    if (ops.some(o => o.ok && !o.t)) return errorForm('Marcaste como correcta una opción vacía.');
+    const llenas = ops.filter(o => o.t);
+    const pregunta = $('#dp-txt').value.trim();
+    if (!pregunta) return errorForm('Escribe la pregunta.');
+    if (llenas.length < 2) return errorForm('Escribe al menos 2 opciones.');
+    if (new Set(llenas.map(o => o.t)).size < llenas.length) return errorForm('Hay opciones repetidas.');
+    const correctas = llenas.flatMap((o, i) => o.ok ? [i] : []);
+    if (!correctas.length) return errorForm('Marca la opción correcta.');
+    const qid = qidEnc ? decodeURIComponent(qidEnc) : `dev-${Date.now().toString(36)}`;
+    const q = { id: qid, dominio: $('#dp-dom').value.trim() || 'General', dificultad: $('#dp-dif').value, pregunta, opciones: llenas.map(o => o.t), correctas, explicacion: $('#dp-exp').value.trim() };
+    if (!editarBanco(b, x => {
+      const i = x.preguntas.findIndex(p => p.id === qid);
+      if (i >= 0) x.preguntas[i] = q; else x.preguntas.push(q);
+    })) return;
+    DEV.dominio = q.dominio;
+    if (UI.bancoId === id) { delete UI.sel[qid]; delete UI.rev[qid]; }
+    if (el.dataset.otra) {
+      router(); window.scrollTo(0, 0);
+      mensaje('Pregunta guardada.', 'ok');
+      return $('#dp-txt').focus({ preventScroll: true });
+    }
+    DEV.irA = qid;
+    location.hash = DEV.volver;
+  },
+};
+
 /* ---------- Eventos ---------- */
 
 const acciones = {
+  ...accionesDev,
+
   // Banco
   opt(el, qid) {
     const b = getBanco(UI.bancoId);
@@ -932,13 +1253,13 @@ const acciones = {
   'exportar-banco'(el) { const b = LS.get(K.imp, []).find(x => x.id === el.dataset.id); if (b) descargar(`${b.id}.json`, b); },
   async 'eliminar-banco'(el) {
     const id = el.dataset.id;
-    if (!await preguntar('¿Eliminar este banco? Tu progreso se conserva por si lo vuelves a importar.', { si: 'Eliminar', peligro: true })) return;
+    if (!await preguntar('¿Eliminar lo importado o editado en este banco? Tu progreso se conserva por si lo vuelves a importar.', { si: 'Eliminar', peligro: true })) return;
     LS.set(K.imp, LS.get(K.imp, []).filter(x => x.id !== id)); _cache = null; renderImportar();
   },
   respaldo() {
     descargar(`cloud-quiz-respaldo-${new Date().toISOString().slice(0, 10)}.json`, {
       app: 'certprep', version: 1, fecha: new Date().toISOString(),
-      progreso: LS.get(K.prog, {}), historial: LS.get(K.hist, []), bancos: LS.get(K.imp, []), filtros: LS.get(K.filtros, {}),
+      progreso: LS.get(K.prog, {}), historial: LS.get(K.hist, []), bancos: LS.get(K.imp, []), filtros: LS.get(K.filtros, {}), edicion: edicion(),
     });
   },
   async 'copiar-prompt'(el) {
@@ -965,7 +1286,7 @@ function moverExamen(fn) {
 $app.addEventListener('click', e => {
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled) return;
-  const card = el.closest('.card[data-q]');
+  const card = el.closest('[data-q]');
   acciones[el.dataset.action]?.(el, card?.dataset.q, e);
 });
 
@@ -973,6 +1294,7 @@ let busq = null;
 $app.addEventListener('input', e => {
   const el = e.target;
   if (el.id === 'ex-n') marcarAtajo();
+  if (el.dataset.f === 'dev-busca') { DEV.busca = el.value; filtrarFilas(); }
   if (el.dataset.f !== 'busqueda') return;
   clearTimeout(busq);
   busq = setTimeout(() => {
@@ -998,7 +1320,7 @@ $app.addEventListener('change', e => {
       let d; try { d = JSON.parse(t); } catch { return avisar('El archivo no es un JSON válido.'); }
       if (d.app !== 'certprep') return avisar('Ese archivo no es un respaldo de Cloud Quiz.');
       if (!await preguntar('El respaldo reemplaza tu progreso, tus simulacros y tus bancos importados actuales. ¿Restaurarlo?', { si: 'Restaurar', peligro: true })) return;
-      LS.set(K.prog, d.progreso || {}); LS.set(K.hist, d.historial || []); LS.set(K.imp, d.bancos || []); LS.set(K.filtros, d.filtros || {});
+      LS.set(K.prog, d.progreso || {}); LS.set(K.hist, d.historial || []); LS.set(K.imp, d.bancos || []); LS.set(K.filtros, d.filtros || {}); LS.set(K.edi, d.edicion || {});
       _cache = null; UI.bancoId = null;
       location.hash = '#/';
     });
@@ -1027,5 +1349,10 @@ $('#tema').addEventListener('click', () => {
   aplicarTema(t); LS.set(K.tema, t);
 });
 
-window.addEventListener('hashchange', () => { router(); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', e => {
+  DEV.anterior = new URL(e.oldURL).hash;
+  router();
+  window.scrollTo(0, 0);
+  if (DEV.irA) { $app.querySelector(`[data-q="${CSS.escape(DEV.irA)}"]`)?.scrollIntoView({ block: 'center' }); DEV.irA = null; }
+});
 router();

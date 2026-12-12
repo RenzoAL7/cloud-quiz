@@ -15,6 +15,11 @@ Es una página estática (HTML + CSS + JS, sin dependencias). El progreso se gua
   y calificación final por dominio con revisión.
 - **Estadísticas:** acierto y cobertura por dominio y dificultad, y evolución de los simulacros.
 - **Importar:** agrega certificaciones o preguntas desde un JSON (formato y prompt en la app).
+- **Modo desarrollador:** en `#/dev` (sin enlace en la página) se agregan, editan, ocultan y quitan
+  preguntas y exámenes. Los cambios quedan solo en el navegador donde se hacen y van en el respaldo;
+  no es un control de acceso ni modifica la página publicada.
+
+Los Associate de AWS (SAA-C03, DVA-C03, SOA-C03, DEA-C01 y MLA-C02) vienen como bloques sin preguntas.
 
 ## Probar en local
 
