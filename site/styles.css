@@ -174,7 +174,7 @@ button.celda:hover { border-color: var(--txt); color: var(--txt); }
 .dos-col.examen .lateral { top: 92px; max-height: calc(100vh - 116px); }
 .rotulo { font-size: .9375rem; margin: 24px 0 8px; }
 .dos-col.examen .rotulo { margin-top: 0; }
-.solo-angosto { display: none; }
+.solo-angosto, .solo-movil { display: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
 .chip { min-height: 38px; padding: 6px 14px; border: 1px solid var(--borde); border-radius: 99px; background: var(--panel); font-size: .9375rem; white-space: nowrap; }
 .chip span { color: var(--sub); font-variant-numeric: tabular-nums; margin-left: 4px; }
@@ -182,7 +182,7 @@ button.celda:hover { border-color: var(--txt); color: var(--txt); }
 .chip.activo { background: var(--acento); border-color: var(--acento); color: var(--sobre-acento); font-weight: 600; }
 .chip.activo span { color: inherit; font-weight: 400; }
 label { display: block; font-size: .875rem; font-weight: 500; }
-select, input[type="number"], input[type="search"], textarea {
+select, input[type="number"], input[type="search"], input[type="text"], textarea {
   display: block; width: 100%; min-height: 42px; padding: 8px 12px; margin-top: 4px; font-weight: 400; font-size: .9375rem;
   background: var(--panel); border: 1px solid var(--control); border-radius: var(--radio-s);
 }
@@ -305,6 +305,28 @@ pre.prompt { white-space: pre-wrap; font-family: inherit; font-size: .9375rem; }
 .lista-imp .sub { display: block; }
 .lista-imp .acciones { margin: 0; }
 
+/* Modo desarrollador */
+.acciones.arriba { margin: 0 0 20px; }
+.acciones.centro { justify-content: center; }
+.admin { margin-left: auto; font-size: .9375rem; }
+.acciones.centro .admin { margin-left: 0; }
+.dev-acc { display: flex; align-items: center; gap: 12px; margin-left: auto; font-size: .9375rem; }
+.etq { padding: 1px 8px; border-radius: 99px; background: var(--vacia); color: var(--txt); font-size: .8125rem; white-space: nowrap; }
+.lista-imp li[hidden] { display: none; }
+.lista-imp.filas li { flex-wrap: nowrap; }
+.lista-imp.filas .acciones { flex: none; flex-wrap: nowrap; }
+.fila-txt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.oculta .fila-txt, .oculta strong { color: var(--sub); }
+.prosa { font-family: inherit; font-size: 1rem; line-height: 1.5; }
+.angosto.form > label { margin: 0 0 20px; }
+.angosto.form .campos label { margin: 0; }
+.form .doms legend { margin-bottom: 10px; }
+.op-fila { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.op-fila .chk { margin: 0; gap: 8px; font-weight: 600; }
+.op-letra { width: 1.1em; }
+.op-txt { flex: 1; min-width: 0; margin: 0; field-sizing: content; }
+.cert-vacia { color: var(--sub); margin-top: auto; }
+
 /* Dialogo */
 dialog { width: min(440px, calc(100vw - 32px)); padding: 24px; background: var(--panel); color: var(--txt); border: 1px solid var(--borde); border-radius: var(--radio); }
 dialog::backdrop { background: rgb(8 14 22 / .55); }
@@ -323,6 +345,8 @@ dialog::backdrop { background: rgb(8 14 22 / .55); }
   main { padding: 24px 16px 72px; }
   .topbar-in { padding: 0 16px; height: 56px; gap: 12px; }
   .nav-inicio, .solo-ancho { display: none; }
+  .solo-movil { display: inline; }
+  .lista-imp.filas li { flex-wrap: wrap; }
   h1 { font-size: 1.5rem; }
   h1 span { display: block; font-size: 1.0625rem; letter-spacing: 0; margin-top: 2px; }
   .panel, .card, .cert { padding: 18px 16px; }
